@@ -520,7 +520,7 @@ fun OnboardingScreen(
                             testTag = "onboarding_connect_termux_button"
                         )
 
-                        // Exact bottom Termux card (opens official F-Droid & GitHub Releases — NEVER deprecated Play build)
+                        // Bottom Termux card (opens official Google Play Store listing)
                         GlassCard(
                             cornerRadius = 18.dp,
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
@@ -664,10 +664,10 @@ fun OnboardingScreen(
             onDismissRequest = { showTermuxLinksDialog = false },
             shape = RoundedCornerShape(24.dp),
             icon = { TermuxAppIcon(size = 48.dp, showCheckBadge = false) },
-            title = { Text("Get Official Termux", fontWeight = FontWeight.Bold) },
+            title = { Text(tr("termux_gplay_dialog_title"), fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    "Use the official maintained builds on F-Droid or GitHub Releases (the Google Play Termux build is deprecated and incompatible with modern Android packages).",
+                    tr("termux_gplay_dialog_body"),
                     style = MaterialTheme.typography.bodySmall
                 )
             },
@@ -676,23 +676,23 @@ fun OnboardingScreen(
                     shape = RoundedCornerShape(14.dp),
                     onClick = {
                         showTermuxLinksDialog = false
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://f-droid.org/packages/com.termux/")))
-                    }
+                        context.startActivity(
+                            Intent(
+                                Intent.ACTION_VIEW,
+                                Uri.parse("https://play.google.com/store/apps/details?id=com.termux")
+                            )
+                        )
+                    },
+                    modifier = Modifier.testTag("termux_google_play_button")
                 ) {
                     Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("F-Droid")
+                    Text(tr("termux_open_gplay"))
                 }
             },
             dismissButton = {
-                OutlinedButton(
-                    shape = RoundedCornerShape(14.dp),
-                    onClick = {
-                        showTermuxLinksDialog = false
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/termux/termux-app/releases")))
-                    }
-                ) {
-                    Text("GitHub")
+                TextButton(onClick = { showTermuxLinksDialog = false }) {
+                    Text(tr("cancel"))
                 }
             }
         )

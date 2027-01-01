@@ -31,6 +31,8 @@ enum class MoonHostErrorCode {
     OTP_RATE_LIMITED,
     OTP_LOCKED_OUT,
     ACCOUNT_LINK_REQUIRED,
+    AUTH_ERROR,
+    EMAIL_PROVIDER_DISABLED,
     NETWORK_ERROR,
     UNKNOWN_ERROR
 }
@@ -225,6 +227,19 @@ data class MoonHostError(
                 title = "Account Already Exists",
                 description = detail ?: "This Gmail address is already registered with another sign-in method.",
                 suggestion = "Verify ownership of your existing sign-in method before linking accounts."
+            )
+            MoonHostErrorCode.AUTH_ERROR -> MoonHostError(
+                code = code,
+                title = "Authentication Failed",
+                description = detail ?: "Could not complete sign-in or registration.",
+                suggestion = "Check your Gmail address and password, or continue with Google Sign-In."
+            )
+            MoonHostErrorCode.EMAIL_PROVIDER_DISABLED -> MoonHostError(
+                code = code,
+                title = "Email Sign-In Disabled",
+                description = detail ?: "Email/Password sign-in is currently turned off in Firebase Authentication.",
+                suggestion = "Use Continue with Google right now, or enable Email/Password in Firebase Console > Authentication > Sign-in method.",
+                retryable = false
             )
             MoonHostErrorCode.NETWORK_ERROR -> MoonHostError(
                 code = code,

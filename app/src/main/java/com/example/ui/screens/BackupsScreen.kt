@@ -20,9 +20,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -42,6 +45,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.core.common.tr
+import com.example.core.data.BackupDestination
 import com.example.core.data.BackupMetadata
 import com.example.core.data.BackupScheduleType
 import com.example.core.data.ServerMetadata
@@ -57,13 +61,14 @@ import com.example.ui.viewmodel.MoonHostUiState
 @Composable
 fun BackupsScreen(
     state: MoonHostUiState,
-    onCreateBackup: (ServerMetadata) -> Unit,
+    onCreateBackup: (ServerMetadata, BackupDestination) -> Unit,
     onRestoreBackup: (ServerMetadata, String) -> Unit,
     onUpdateSchedule: (ServerMetadata, BackupScheduleType) -> Unit,
     onRunSchedulerNow: () -> Unit
 ) {
     val lunar = LocalLunarColors.current
     val selectedServer = state.activeServer ?: state.servers.firstOrNull()
+    var selectedDestination by remember { mutableStateOf(BackupDestination.DEVICE) }
     var pendingRestore by remember { mutableStateOf<BackupMetadata?>(null) }
 
     LazyColumn(
@@ -110,12 +115,91 @@ fun BackupsScreen(
                         }
                     }
 
-                    GradientPrimaryButton(
-                        text = tr("back_up_now"),
-                        icon = Icons.Rounded.Backup,
-                        onClick = { onCreateBackup(selectedServer) },
-                        testTag = "backups_create_now_button"
+                    Text(
+                        text = tr("backup_destination_label"),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold
                     )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            Triple(BackupDestination.DEVICE, tr("backup_dest_device"), Icons.Rounded.PhoneAndroid),
+                            Triple(BackupDestination.GOOGLE_DRIVE, tr("backup_dest_drive"), Icons.Rounded.CloudUpload)
+                        ).forEach { (dest, label, icon) ->
+                            val selected = selectedDestination == dest
+                            Surface(
+                                onClick = { selectedDestination = dest },
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primary else lunar.fieldSurface,
+                                border = if (selected) null else BorderStroke(1.dp, lunar.cardBorder),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("backup_dest_${dest.name.lowercase()}")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = null,
+                                        tint = if (selected) Color.White else MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = if (selectedDestination == BackupDestination.GOOGLE_DRIVE) {
+                            tr("backup_dest_drive_desc")
+                        } else {
+                            tr("backup_dest_device_desc")
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    if (state.isBackingUpToDrive) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Text(tr("backup_preparing_drive"), style = MaterialTheme.typography.bodySmall)
+                        }
+                    } else {
+                        GradientPrimaryButton(
+                            text = if (selectedDestination == BackupDestination.GOOGLE_DRIVE) {
+                                tr("back_up_to_drive")
+                            } else {
+                                tr("back_up_to_device")
+                            },
+                            icon = if (selectedDestination == BackupDestination.GOOGLE_DRIVE) {
+                                Icons.Rounded.CloudUpload
+                            } else {
+                                Icons.Rounded.Backup
+                            },
+                            onClick = { onCreateBackup(selectedServer, selectedDestination) },
+                            testTag = "backups_create_now_button"
+                        )
+                    }
 
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Rounded.Schedule, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
@@ -185,15 +269,16 @@ fun BackupsScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.weight(1f)
                         ) {
+                            val isDrive = bkp.storageLocation == BackupDestination.GOOGLE_DRIVE.storageLocation
                             TintedIconBadge(
-                                icon = Icons.Rounded.Backup,
-                                tint = if (isIncomplete) lunar.warning else lunar.online,
+                                icon = if (isDrive) Icons.Rounded.CloudUpload else Icons.Rounded.PhoneAndroid,
+                                tint = if (isIncomplete) lunar.warning else if (isDrive) MaterialTheme.colorScheme.primary else lunar.online,
                                 size = 38.dp
                             )
                             Column {
                                 Text(bkp.archiveName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                                 Text(
-                                    "${bkp.software ?: "Minecraft"} ${bkp.minecraftVersion ?: ""} • ${bkp.storageLocation}",
+                                    "${bkp.software ?: "Minecraft"} ${bkp.minecraftVersion ?: ""} • ${if (isDrive) tr("backup_dest_drive") else tr("backup_dest_device")}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -204,7 +289,7 @@ fun BackupsScreen(
                             color = if (isIncomplete) lunar.warning else lunar.online
                         )
                     }
-                    if (!isIncomplete && ownerSrv != null) {
+                    if (!isIncomplete && ownerSrv != null && bkp.storageLocation != BackupDestination.GOOGLE_DRIVE.storageLocation) {
                         Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
                             Surface(
                                 onClick = { pendingRestore = bkp },

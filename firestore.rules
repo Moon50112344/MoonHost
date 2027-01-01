@@ -22,11 +22,11 @@ service cloud.firestore {
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
-    // Enforce Google Sign-In OR server-verified Email OTP custom claim (cannot be bypassed client-side)
+    // Enforce Google Sign-In OR Firebase-verified email address (cannot be bypassed client-side)
     function isVerifiedMoonHostAuth() {
       return isSignedIn() && (
         request.auth.token.firebase.sign_in_provider == 'google.com' ||
-        request.auth.token.email_otp_verified == true
+        request.auth.token.email_verified == true
       );
     }
     function isOwner(userId) {
@@ -86,6 +86,10 @@ service cloud.firestore {
              (!('lockExpiresAtMs' in data) || data.lockExpiresAtMs == null || data.lockExpiresAtMs is int) &&
              (!('lockHeartbeatAtMs' in data) || data.lockHeartbeatAtMs == null || data.lockHeartbeatAtMs is int) &&
              (!('lastVerifiedAt' in data) || data.lastVerifiedAt == null || isValidTimestampBound(data.lastVerifiedAt)) &&
+             (!('networkMode' in data) || data.networkMode in ['LAN_IP', 'PUBLIC_DEVICE_IP', 'PUBLIC_EXTERNAL_IP', 'CUSTOM_DOMAIN']) &&
+             (!('publicAddress' in data) || (data.publicAddress is string && data.publicAddress.size() <= 253)) &&
+             (!('publicPort' in data) || (data.publicPort is int && data.publicPort >= 1 && data.publicPort <= 65535)) &&
+             (!('externalRelayNote' in data) || (data.externalRelayNote is string && data.externalRelayNote.size() <= 160)) &&
              isValidTimestampBound(data.createdAt) &&
              isValidTimestampBound(data.updatedAt);
     }
@@ -98,7 +102,8 @@ service cloud.firestore {
              data.scheduleType in ['MANUAL', 'HOURS_6', 'HOURS_12', 'HOURS_24', 'WEEKLY'] &&
              data.status in ['COMPLETE', 'INCOMPLETE', 'CORRUPTED', 'IN_PROGRESS'] &&
              data.pinned is bool &&
-             data.storageLocation == 'TERMUX' &&
+             data.storageLocation in ['TERMUX', 'GOOGLE_DRIVE'] &&
+             (!('driveFileRef' in data) || data.driveFileRef == null || (data.driveFileRef is string && data.driveFileRef.size() <= 256)) &&
              (!('sha256' in data) || data.sha256 == null || (data.sha256 is string && data.sha256.size() <= 64)) &&
              (!('minecraftVersion' in data) || data.minecraftVersion == null || (data.minecraftVersion is string && data.minecraftVersion.size() <= 32)) &&
              (!('software' in data) || data.software == null || (data.software is string && data.software.size() <= 32)) &&
@@ -150,7 +155,7 @@ service cloud.firestore {
 
         allow create: if isValidId(userId) && isValidId(serverId) && isOwner(userId) &&
                          incoming().keys().hasAll(['userId', 'name', 'directoryName', 'software', 'minecraftVersion', 'ramMb', 'serverPort', 'ownerDeviceId', 'lastKnownStatus', 'lockFencingToken', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['userId', 'name', 'directoryName', 'software', 'minecraftVersion', 'javaMajor', 'ramMb', 'diskQuotaAdvisoryMb', 'cpuThreadsAdvisory', 'serverPort', 'ownerDeviceId', 'sshHostFingerprint', 'lastKnownStatus', 'onlinePlayers', 'maxPlayers', 'lockOwnerDeviceId', 'lockOperation', 'lockFencingToken', 'lockExpiresAtMs', 'lockHeartbeatAtMs', 'lastVerifiedAt', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'directoryName', 'software', 'minecraftVersion', 'javaMajor', 'ramMb', 'diskQuotaAdvisoryMb', 'cpuThreadsAdvisory', 'serverPort', 'networkMode', 'publicAddress', 'publicPort', 'externalRelayNote', 'ownerDeviceId', 'sshHostFingerprint', 'lastKnownStatus', 'onlinePlayers', 'maxPlayers', 'lockOwnerDeviceId', 'lockOperation', 'lockFencingToken', 'lockExpiresAtMs', 'lockHeartbeatAtMs', 'lastVerifiedAt', 'createdAt', 'updatedAt']) &&
                          isValidServerMetadata(incoming());
 
         // Enforce strictly non-decreasing fencing token on every update
@@ -159,7 +164,7 @@ service cloud.firestore {
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
                          incoming().lockFencingToken >= existing().lockFencingToken &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'software', 'minecraftVersion', 'javaMajor', 'ramMb', 'diskQuotaAdvisoryMb', 'cpuThreadsAdvisory', 'serverPort', 'ownerDeviceId', 'sshHostFingerprint', 'lastKnownStatus', 'onlinePlayers', 'maxPlayers', 'lockOwnerDeviceId', 'lockOperation', 'lockFencingToken', 'lockExpiresAtMs', 'lockHeartbeatAtMs', 'lastVerifiedAt', 'updatedAt']);
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'software', 'minecraftVersion', 'javaMajor', 'ramMb', 'diskQuotaAdvisoryMb', 'cpuThreadsAdvisory', 'serverPort', 'networkMode', 'publicAddress', 'publicPort', 'externalRelayNote', 'ownerDeviceId', 'sshHostFingerprint', 'lastKnownStatus', 'onlinePlayers', 'maxPlayers', 'lockOwnerDeviceId', 'lockOperation', 'lockFencingToken', 'lockExpiresAtMs', 'lockHeartbeatAtMs', 'lastVerifiedAt', 'updatedAt']);
 
         allow delete: if isValidId(userId) && isValidId(serverId) && isOwner(userId);
       }
@@ -171,7 +176,7 @@ service cloud.firestore {
 
         allow create: if isValidId(userId) && isValidId(backupId) && isOwner(userId) &&
                          incoming().keys().hasAll(['userId', 'serverId', 'archiveName', 'sizeBytes', 'scheduleType', 'status', 'pinned', 'storageLocation', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['userId', 'serverId', 'archiveName', 'sizeBytes', 'sha256', 'scheduleType', 'status', 'pinned', 'minecraftVersion', 'software', 'storageLocation', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'serverId', 'archiveName', 'sizeBytes', 'sha256', 'scheduleType', 'status', 'pinned', 'minecraftVersion', 'software', 'storageLocation', 'driveFileRef', 'createdAt', 'updatedAt']) &&
                          isValidBackupMetadata(incoming());
 
         allow update: if isValidId(userId) && isValidId(backupId) && isOwner(userId) &&
@@ -179,7 +184,7 @@ service cloud.firestore {
                          incoming().userId == existing().userId &&
                          incoming().serverId == existing().serverId &&
                          incoming().createdAt == existing().createdAt &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['archiveName', 'sizeBytes', 'sha256', 'scheduleType', 'status', 'pinned', 'minecraftVersion', 'software', 'updatedAt']);
+                         incoming().diff(existing()).affectedKeys().hasOnly(['archiveName', 'sizeBytes', 'sha256', 'scheduleType', 'status', 'pinned', 'minecraftVersion', 'software', 'driveFileRef', 'updatedAt']);
 
         allow delete: if isValidId(userId) && isValidId(backupId) && isOwner(userId);
       }

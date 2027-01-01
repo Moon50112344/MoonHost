@@ -214,6 +214,172 @@ class MoonHostUnitTest {
         assertTrue(TermuxScripts.SCHEDULER_SCRIPT.contains("backup_schedules.tsv"))
     }
 
+    @Test
+    fun networkHostAndArchiveValidators_blockUnsafeInput() {
+        assertTrue(Validators.isValidPublicHost("192.168.1.50"))
+        assertTrue(Validators.isValidPublicHost("play.example.com"))
+        assertTrue(Validators.isValidPublicHost("free-relay.playit.gg"))
+        assertTrue(Validators.isValidPublicHost(""))
+        assertFalse(Validators.isValidPublicHost("https://play.example.com"))
+        assertFalse(Validators.isValidPublicHost("evil.com; rm -rf /"))
+        assertFalse(Validators.isValidPublicHost("host with space"))
+
+        assertTrue(Validators.isValidArchiveName("backup_lunar_12345.tar.gz"))
+        assertFalse(Validators.isValidArchiveName("../escape.tar.gz"))
+        assertFalse(Validators.isValidArchiveName("sub/backup.tar.gz"))
+        assertFalse(Validators.isValidArchiveName("backup.zip"))
+    }
+
+    @Test
+    fun serverMetadata_effectiveEndpointAndDeleteGuard() {
+        val srv = com.example.core.data.ServerMetadata(
+            name = "Test",
+            directoryName = "test_srv",
+            serverPort = 25565L,
+            networkMode = "PUBLIC_EXTERNAL_IP",
+            publicAddress = "relay.example.net",
+            publicPort = 19132L
+        )
+        assertEquals("relay.example.net", srv.effectivePlayerHost("192.168.1.10"))
+        assertEquals(19132, srv.effectivePlayerPort())
+        assertEquals(
+            com.example.core.data.ServerNetworkMode.PUBLIC_EXTERNAL_IP,
+            com.example.core.data.ServerNetworkMode.fromKey(srv.networkMode)
+        )
+        assertEquals("TERMUX", com.example.core.data.BackupDestination.DEVICE.storageLocation)
+        assertEquals("GOOGLE_DRIVE", com.example.core.data.BackupDestination.GOOGLE_DRIVE.storageLocation)
+        assertTrue(TermuxScripts.SUPERVISOR_SCRIPT.contains("INVALID_SERVER_ID"))
+        assertTrue(TermuxScripts.SUPERVISOR_SCRIPT.contains("delete)"))
+    }
+
+    @Test
+    fun termsPolicy_prohibitsGamblingAndScams() {
+        val viBody = LocalizationManager.string("vi", "terms_prohibited_body").lowercase()
+        val enBody = LocalizationManager.string("en", "terms_prohibited_body").lowercase()
+        assertTrue(viBody.contains("cờ bạc"))
+        assertTrue(viBody.contains("lừa đảo"))
+        assertTrue(enBody.contains("gambling"))
+        assertTrue(enBody.contains("scam"))
+    }
+
+    @Test
+    fun all13Languages_coverAllEnglishKeys() {
+        val englishKeys = com.example.core.common.TranslationCatalog.ENGLISH.keys
+        assertEquals(13, LocalizationManager.supportedLanguages.size)
+        LocalizationManager.supportedLanguages.forEach { lang ->
+            val bundle = com.example.core.common.TranslationCatalog.bundleFor(lang.code)
+            val missing = englishKeys.filter { key -> bundle[key].isNullOrBlank() }
+            assertTrue("Language '${lang.code}' is missing keys: $missing", missing.isEmpty())
+        }
+    }
+
+    @Test
+    fun serverPropertiesCodec_preservesUnknownKeysAndMapsCrackedAndVoid() {
+        val raw = """
+            # Sample properties
+            motd=Hello Moon
+            online-mode=true
+            custom-mod-flag=keep_me
+            max-players=12
+        """.trimIndent()
+        val parsed = com.example.core.data.ServerPropertiesCodec.parse(raw)
+        assertEquals("Hello Moon", parsed.motd)
+        assertFalse(parsed.crackedAllowed)
+        assertEquals(12, parsed.maxPlayers)
+
+        val updated = parsed.copy(
+            crackedAllowed = true,
+            levelSeed = "123456789",
+            levelType = com.example.core.data.ServerPropertiesCodec.WORLD_TYPE_VOID,
+            maxPlayers = 30
+        )
+        val serialized = com.example.core.data.ServerPropertiesCodec.apply(raw, updated)
+        assertTrue(serialized.contains("online-mode=false"))
+        assertTrue(serialized.contains("level-seed=123456789"))
+        assertTrue(serialized.contains("max-players=30"))
+        assertTrue(serialized.contains("custom-mod-flag=keep_me"))
+        assertTrue(serialized.contains("minecraft:the_void"))
+        assertTrue(serialized.contains("level-type=minecraft:flat"))
+    }
+
+    @Test
+    fun worldFolderValidator_blocksTraversalAndSpecialChars() {
+        assertTrue(Validators.isValidWorldFolderName("world"))
+        assertTrue(Validators.isValidWorldFolderName("world_nether"))
+        assertTrue(Validators.isValidWorldFolderName("skyblock-2"))
+        assertFalse(Validators.isValidWorldFolderName("../world"))
+        assertFalse(Validators.isValidWorldFolderName("world/sub"))
+        assertFalse(Validators.isValidWorldFolderName("bad;rm"))
+        assertFalse(Validators.isValidWorldFolderName(""))
+    }
+
+    @Test
+    fun consoleLogParser_parsesLevelsFiltersAndExports() {
+        val infoLine = com.example.core.common.ConsoleLogParser.parseMinecraftLine("[14:02:11] [Server thread/INFO]: Starting minecraft server version 1.21.4")
+        val warnLine = com.example.core.common.ConsoleLogParser.parseMinecraftLine("[14:02:12] [Server thread/WARN]: Can't keep up!")
+        val errLine = com.example.core.common.ConsoleLogParser.parseMinecraftLine("[14:02:13] [Server thread/ERROR]: Port 25565 already in use")
+        val mhLine = com.example.core.common.ConsoleLogParser.moonHostEvent(com.example.core.common.ConsoleLevel.INFO, "Downloading Paper 1.21.4 JAR...")
+        val cmdLine = com.example.core.common.ConsoleLogParser.moonHostEvent(com.example.core.common.ConsoleLevel.CMD, "> list", source = "Command")
+
+        assertEquals(com.example.core.common.ConsoleLevel.INFO, infoLine.level)
+        assertEquals(com.example.core.common.ConsoleLevel.WARN, warnLine.level)
+        assertEquals(com.example.core.common.ConsoleLevel.ERROR, errLine.level)
+
+        val entries = listOf(infoLine, warnLine, errLine, mhLine, cmdLine)
+        assertEquals(2, entries.count { it.matchesFilter(com.example.core.common.ConsoleFilter.INFO) })
+        assertEquals(1, entries.count { it.matchesFilter(com.example.core.common.ConsoleFilter.ERROR) })
+        assertEquals(1, entries.count { it.matchesFilter(com.example.core.common.ConsoleFilter.MOONHOST) })
+        assertEquals(1, entries.count { it.matchesFilter(com.example.core.common.ConsoleFilter.CMD) })
+
+        val exported = com.example.core.common.ConsoleLogParser.formatForExport(entries)
+        assertTrue(exported.contains("[MoonHost]"))
+        assertTrue(exported.contains("Downloading Paper 1.21.4 JAR..."))
+        assertTrue(exported.contains("Port 25565 already in use"))
+    }
+
+    @Test
+    fun pinggyEndpointParser_andFreeTunnelCommand() {
+        val sample = "Allocated port for you: tcp://rnxxd-123-45.a.pinggy.link:40527\nForwarding to localhost:25565"
+        val parsed = com.example.core.common.ConsoleLogParser.parsePinggyEndpoint(sample)
+        assertNotNull(parsed)
+        assertEquals("rnxxd-123-45.a.pinggy.link", parsed!!.first)
+        assertEquals(40527, parsed.second)
+
+        val cmd = com.example.core.common.FreeNetworkCatalog.pinggyCommand(25565)
+        assertTrue(cmd.contains("free.pinggy.io"))
+        assertTrue(cmd.contains("-p 443"))
+        assertTrue(cmd.contains("25565"))
+    }
+
+    @Test
+    fun modrinthFacets_matchPluginAndModLoaders() {
+        val pluginFacets = ModPluginResolver.buildModrinthFacets("PAPER", "1.21.4", isPluginTab = true, includeMcVersion = true)
+        assertTrue(pluginFacets.contains("project_type:plugin"))
+        assertTrue(pluginFacets.contains("categories:paper"))
+        assertTrue(pluginFacets.contains("versions:1.21.4"))
+
+        val fabricFacets = ModPluginResolver.buildModrinthFacets("FABRIC", "1.21.4", isPluginTab = false, includeMcVersion = true)
+        assertTrue(fabricFacets.contains("project_type:mod"))
+        assertTrue(fabricFacets.contains("categories:fabric"))
+
+        val forgeFacets = ModPluginResolver.buildModrinthFacets("FORGE", "1.20.1", isPluginTab = false, includeMcVersion = false)
+        assertTrue(forgeFacets.contains("categories:forge"))
+        assertFalse(forgeFacets.contains("versions:"))
+    }
+
+    @Test
+    fun termuxScripts_neverInvokeRootCommands() {
+        val allScripts = listOf(
+            TermuxScripts.bootstrapScript(),
+            TermuxScripts.SUPERVISOR_SCRIPT,
+            TermuxScripts.BACKUP_SCRIPT,
+            TermuxScripts.SCHEDULER_SCRIPT,
+            TermuxScripts.RESTORE_SCRIPT
+        ).joinToString("\n")
+        val rootPattern = Regex("""(^|[\s;&|])(sudo|su)(\s|$)""", RegexOption.MULTILINE)
+        assertFalse("Termux scripts must never call su or sudo!", rootPattern.containsMatchIn(allScripts))
+    }
+
     private fun assertThrowsUnsafe(block: () -> Unit) {
         var threw = false
         try {

@@ -234,6 +234,10 @@ class MoonHostRepository(private val db: FirebaseFirestore) {
                     "diskQuotaAdvisoryMb" to server.diskQuotaAdvisoryMb.coerceIn(0L, 1048576L),
                     "cpuThreadsAdvisory" to server.cpuThreadsAdvisory.coerceIn(0L, 128L),
                     "serverPort" to server.serverPort.coerceIn(1024L, 65535L),
+                    "networkMode" to ServerNetworkMode.fromKey(server.networkMode).storageKey,
+                    "publicAddress" to server.publicAddress.trim().take(253),
+                    "publicPort" to server.publicPort.coerceIn(1L, 65535L),
+                    "externalRelayNote" to server.externalRelayNote.trim().take(160),
                     "ownerDeviceId" to server.ownerDeviceId.take(128),
                     "sshHostFingerprint" to server.sshHostFingerprint?.take(128),
                     "lastKnownStatus" to server.lastKnownStatus,
@@ -251,6 +255,10 @@ class MoonHostRepository(private val db: FirebaseFirestore) {
                     "minecraftVersion" to server.minecraftVersion.take(32),
                     "ramMb" to server.ramMb.coerceIn(256L, 65536L),
                     "serverPort" to server.serverPort.coerceIn(1024L, 65535L),
+                    "networkMode" to ServerNetworkMode.fromKey(server.networkMode).storageKey,
+                    "publicAddress" to server.publicAddress.trim().take(253),
+                    "publicPort" to server.publicPort.coerceIn(1L, 65535L),
+                    "externalRelayNote" to server.externalRelayNote.trim().take(160),
                     "lastKnownStatus" to server.lastKnownStatus,
                     "onlinePlayers" to server.onlinePlayers.coerceAtLeast(0L),
                     "maxPlayers" to server.maxPlayers.coerceIn(1L, 100000L),
@@ -285,6 +293,64 @@ class MoonHostRepository(private val db: FirebaseFirestore) {
             )
             if (verifiedNow) map["lastVerifiedAt"] = FieldValue.serverTimestamp()
             docRef.update(map).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateServerNetworkConfig(
+        serverId: String,
+        networkMode: ServerNetworkMode,
+        publicAddress: String,
+        publicPort: Int,
+        externalRelayNote: String = ""
+    ): Result<Unit> {
+        var path = "users/unknown/servers/$serverId"
+        return try {
+            val uid = requireUserId()
+            val docRef = db.collection("users").document(uid).collection("servers").document(serverId)
+            path = docRef.path
+            docRef.update(
+                mapOf(
+                    "networkMode" to networkMode.storageKey,
+                    "publicAddress" to publicAddress.trim().take(253),
+                    "publicPort" to publicPort.coerceIn(1, 65535).toLong(),
+                    "externalRelayNote" to externalRelayNote.trim().take(160),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateServerSoftwareAndVersion(
+        serverId: String,
+        software: String,
+        minecraftVersion: String,
+        javaMajor: Long
+    ): Result<Unit> {
+        var path = "users/unknown/servers/$serverId"
+        return try {
+            val uid = requireUserId()
+            val docRef = db.collection("users").document(uid).collection("servers").document(serverId)
+            path = docRef.path
+            docRef.update(
+                mapOf(
+                    "software" to software.take(32),
+                    "minecraftVersion" to minecraftVersion.take(32),
+                    "javaMajor" to javaMajor.coerceIn(8L, 30L),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -437,7 +503,8 @@ class MoonHostRepository(private val db: FirebaseFirestore) {
                 "pinned" to backup.pinned,
                 "minecraftVersion" to backup.minecraftVersion?.take(32),
                 "software" to backup.software?.take(32),
-                "storageLocation" to "TERMUX",
+                "storageLocation" to if (backup.storageLocation == BackupDestination.GOOGLE_DRIVE.storageLocation) "GOOGLE_DRIVE" else "TERMUX",
+                "driveFileRef" to backup.driveFileRef?.take(256),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             ).filterValues { it != null }
@@ -474,6 +541,30 @@ class MoonHostRepository(private val db: FirebaseFirestore) {
             val docRef = db.collection("users").document(uid).collection("servers").document(serverId)
             path = docRef.path
             docRef.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteAllUserData(): Result<Unit> {
+        var path = "users/unknown"
+        return try {
+            val uid = requireUserId()
+            val userDoc = db.collection("users").document(uid)
+            path = userDoc.path
+            listOf("backups", "servers", "devices").forEach { sub ->
+                val docs = userDoc.collection(sub).get().await().documents
+                docs.chunked(400).forEach { chunk ->
+                    val batch = db.batch()
+                    chunk.forEach { batch.delete(it.reference) }
+                    batch.commit().await()
+                }
+            }
+            userDoc.delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

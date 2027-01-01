@@ -1,8 +1,9 @@
 package com.example.ui.screens
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,19 +19,23 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Backup
-import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Group
-import androidx.compose.material.icons.rounded.InsertDriveFile
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Map
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
@@ -38,17 +43,23 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -60,25 +71,52 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.common.ServerRuntimePhase
 import com.example.core.common.tr
+import com.example.core.data.BackupDestination
 import com.example.core.data.ServerMetadata
+import com.example.core.data.ServerNetworkMode
 import com.example.core.network.AddonEcosystem
 import com.example.core.network.MinecraftSoftwareCatalog
+import com.example.core.network.ModrinthSearchItem
+import com.example.core.network.ResolvedAddonFile
 import com.example.ui.components.ErrorBanner
 import com.example.ui.components.FrostedPillButton
 import com.example.ui.components.FrostedTextField
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GradientPrimaryButton
+import com.example.ui.components.NetworkModeEditor
+import com.example.ui.components.ServerOptionsEditor
 import com.example.ui.components.StatusPill
 import com.example.ui.components.TintedIconBadge
+import com.example.ui.components.labelKey
 import com.example.ui.theme.LocalLunarColors
-import com.example.ui.theme.TerminalViewportBg
 import com.example.ui.viewmodel.MoonHostUiState
 
+private data class AternosMenuItem(val index: Int, val labelKey: String, val icon: ImageVector)
+
+private val ATERNOS_MENU_ITEMS = listOf(
+    AternosMenuItem(0, "srv_tab_overview", Icons.Rounded.Home),
+    AternosMenuItem(1, "srv_tab_options", Icons.Rounded.Tune),
+    AternosMenuItem(2, "srv_tab_console", Icons.Rounded.Terminal),
+    AternosMenuItem(3, "srv_tab_players", Icons.Rounded.Group),
+    AternosMenuItem(4, "srv_tab_software", Icons.Rounded.Dns),
+    AternosMenuItem(5, "srv_tab_worlds", Icons.Rounded.Public),
+    AternosMenuItem(6, "srv_tab_files", Icons.Rounded.Folder),
+    AternosMenuItem(7, "srv_tab_map", Icons.Rounded.Map),
+    AternosMenuItem(8, "srv_tab_plugins", Icons.Rounded.Extension),
+    AternosMenuItem(9, "srv_tab_mods", Icons.Rounded.Extension)
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ServerManagementScreen(
     server: ServerMetadata,
@@ -86,32 +124,70 @@ fun ServerManagementScreen(
     onBack: () -> Unit,
     onStart: () -> Unit,
     onStop: () -> Unit,
-    onBackup: () -> Unit,
+    onRestart: () -> Unit = {},
+    onBackup: (BackupDestination) -> Unit,
+    onDeleteServer: (backupFirst: Boolean, destination: BackupDestination) -> Unit,
+    onSaveNetworkConfig: (ServerNetworkMode, String, Int, String) -> Unit,
+    onSaveCnameTarget: (String) -> Unit = {},
+    onStartPinggyTunnel: () -> Unit = {},
+    onStopPinggyTunnel: () -> Unit = {},
+    onRefreshPinggyTunnel: () -> Unit = {},
+    onDetectPublicIp: (((String) -> Unit) -> Unit),
+    onProbeMinecraft: (String, Int) -> Unit,
     onSendCommand: (String) -> Unit,
     onStartConsoleStream: () -> Unit,
     onStopConsoleStream: () -> Unit,
+    onClearConsole: () -> Unit = {},
+    onClearCommandHistory: () -> Unit = {},
+    onExportConsoleLog: () -> Unit = {},
     onRefreshFiles: (String) -> Unit,
+    onReadFile: (String, (String?) -> Unit) -> Unit = { _, cb -> cb(null) },
+    onSaveFile: (String, String) -> Unit = { _, _ -> },
+    onCreateFolder: (String) -> Unit = {},
+    onDeleteEntry: (String) -> Unit = {},
+    onUploadFile: (Uri) -> Unit = {},
+    onUploadFolder: (Uri) -> Unit = {},
+    onUploadZipExtract: (Uri) -> Unit = {},
     onSaveProperties: (String) -> Unit,
+    onFetchVersions: (String) -> Unit = {},
+    onSwitchSoftwareVersion: (String, String, String, Boolean) -> Unit = { _, _, _, _ -> },
+    onResetOrCreateWorld: (String, String, String, Boolean) -> Unit = { _, _, _, _ -> },
+    onSaveMapUrl: (String) -> Unit = {},
+    onSearchAddons: (String, String, String, Boolean) -> Unit = { _, _, _, _ -> },
     onResolveAddon: (String, String, String) -> Unit,
+    onInstallModrinthAddon: (ModrinthSearchItem, Boolean) -> Unit = { _, _ -> },
+    onInstallResolvedAddon: (ResolvedAddonFile, Boolean) -> Unit = { _, _ -> },
     onDismissAddonError: () -> Unit
 ) {
     BackHandler(onBack = onBack)
 
     val lunar = LocalLunarColors.current
-    val tabs = listOf("Overview", "Console", "Players", "Files", "Software", "Options", "Worlds", "Plugins", "Mods")
     var selectedTab by remember { mutableIntStateOf(0) }
+    var showMenuSheet by remember { mutableStateOf(false) }
     val def = MinecraftSoftwareCatalog.definitionFor(server.software)
 
     LaunchedEffect(selectedTab, server.id) {
-        if (selectedTab == 1) onStartConsoleStream() else onStopConsoleStream()
-        if (selectedTab == 3) onRefreshFiles(state.currentFileSubPath)
+        if (selectedTab == 2) onStartConsoleStream() else onStopConsoleStream()
+        if (selectedTab == 6) onRefreshFiles(state.currentFileSubPath)
     }
     DisposableEffect(Unit) {
         onDispose { onStopConsoleStream() }
     }
 
+    val phase = state.phaseFor(server.id)
+    val isRunning = server.lastKnownStatus == "RUNNING" || phase == ServerRuntimePhase.RUNNING
+    val statusColor = when {
+        phase == ServerRuntimePhase.DOWNLOADING_JAR ||
+            phase == ServerRuntimePhase.CHECKING ||
+            phase == ServerRuntimePhase.STARTING -> Color(0xFFF59E0B)
+        phase == ServerRuntimePhase.STOPPING -> Color(0xFFF97316)
+        phase == ServerRuntimePhase.ERROR -> MaterialTheme.colorScheme.error
+        isRunning -> lunar.online
+        else -> MaterialTheme.colorScheme.error
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
-        // Frosted Header Bar
+        // Clean Aternos-style Frosted Header + Compact Quick Navigation Bar
         Surface(
             color = lunar.glassCard,
             border = BorderStroke(1.dp, lunar.cardBorder),
@@ -119,7 +195,7 @@ fun ServerManagementScreen(
             shape = RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -141,570 +217,688 @@ fun ServerManagementScreen(
                                 .testTag("server_manage_back_button")
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    Icons.AutoMirrored.Rounded.ArrowBack,
-                                    contentDescription = "Back to servers",
-                                    tint = MaterialTheme.colorScheme.onSurface
-                                )
+                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = MaterialTheme.colorScheme.onSurface)
                             }
                         }
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 server.name,
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                "${server.software} ${server.minecraftVersion} • Port ${server.serverPort}",
+                                "${server.software} ${server.minecraftVersion} • :${server.serverPort}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
                             )
                         }
                     }
                     StatusPill(
-                        label = server.lastKnownStatus,
-                        color = if (server.lastKnownStatus == "RUNNING") lunar.online else MaterialTheme.colorScheme.onSurfaceVariant
+                        label = when (phase) {
+                            ServerRuntimePhase.CHECKING -> tr("srv_status_checking")
+                            ServerRuntimePhase.DOWNLOADING_JAR -> tr("srv_status_downloading")
+                            ServerRuntimePhase.STARTING -> tr("srv_status_starting")
+                            ServerRuntimePhase.STOPPING -> tr("srv_status_stopping")
+                            ServerRuntimePhase.ERROR -> tr("srv_status_error")
+                            ServerRuntimePhase.RUNNING -> tr("srv_status_online")
+                            ServerRuntimePhase.IDLE -> if (isRunning) tr("srv_status_online") else tr("srv_status_offline")
+                        },
+                        color = statusColor,
+                        dot = true
                     )
                 }
 
                 Spacer(Modifier.height(10.dp))
 
-                // Rounded Pill Scrollable Tab Selector
+                // Compact Aternos quick-bar: Server | Console | Options | Menu
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    QuickNavPill(
+                        label = tr("srv_tab_overview"),
+                        icon = Icons.Rounded.Home,
+                        selected = selectedTab == 0,
+                        onClick = { selectedTab = 0 },
+                        modifier = Modifier.weight(1f).testTag("srv_quick_server")
+                    )
+                    QuickNavPill(
+                        label = tr("srv_tab_console"),
+                        icon = Icons.Rounded.Terminal,
+                        selected = selectedTab == 2,
+                        onClick = { selectedTab = 2 },
+                        modifier = Modifier.weight(1f).testTag("srv_quick_console")
+                    )
+                    QuickNavPill(
+                        label = tr("srv_tab_options"),
+                        icon = Icons.Rounded.Tune,
+                        selected = selectedTab == 1,
+                        onClick = { selectedTab = 1 },
+                        modifier = Modifier.weight(1f).testTag("srv_quick_options")
+                    )
+                    QuickNavPill(
+                        label = tr("srv_menu_more"),
+                        icon = Icons.Rounded.Apps,
+                        selected = selectedTab !in setOf(0, 1, 2),
+                        onClick = { showMenuSheet = true },
+                        modifier = Modifier.weight(1f).testTag("srv_quick_menu")
+                    )
+                }
+            }
+        }
+
+        // Current section indicator when user opens a section from the Aternos Menu
+        if (selectedTab !in setOf(0, 1, 2)) {
+            val activeItem = ATERNOS_MENU_ITEMS.firstOrNull { it.index == selectedTab }
+            if (activeItem != null) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    tabs.forEachIndexed { idx, title ->
-                        val active = selectedTab == idx
-                        Surface(
-                            onClick = { selectedTab = idx },
-                            shape = RoundedCornerShape(50),
-                            color = if (active) MaterialTheme.colorScheme.primary else lunar.fieldSurface,
-                            border = if (active) null else BorderStroke(1.dp, lunar.cardBorder),
-                            shadowElevation = if (active) 4.dp else 0.dp,
-                            modifier = Modifier.heightIn(min = 42.dp)
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                            ) {
-                                Text(
-                                    text = title,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (active) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(activeItem.icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                        Text(tr(activeItem.labelKey), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    }
+                    TextButton(onClick = { showMenuSheet = true }) {
+                        Text(tr("srv_menu_switch"))
                     }
                 }
             }
         }
 
         when (selectedTab) {
-            0 -> OverviewTab(server, def.subtitle, onStart, onStop, onBackup)
-            1 -> ConsoleTab(state, onSendCommand, onStartConsoleStream)
-            2 -> PlayersTab(onSendCommand)
-            3 -> FilesTab(state, onRefreshFiles)
-            4 -> SoftwareTab(server, def)
-            5 -> OptionsTab(state.serverPropertiesText, onSaveProperties)
-            6 -> WorldsTab(onBackup, onSendCommand)
-            7 -> AddonResolverTab("Plugins", def.addonEcosystem == AddonEcosystem.BUKKIT_PLUGIN, server, state, onResolveAddon, onDismissAddonError)
-            8 -> AddonResolverTab("Mods", def.addonEcosystem != AddonEcosystem.BUKKIT_PLUGIN && def.addonEcosystem != AddonEcosystem.VANILLA_NONE, server, state, onResolveAddon, onDismissAddonError)
+            0 -> AternosServerHomeTab(
+                server = server,
+                state = state,
+                softwareSubtitle = def.subtitle,
+                phase = phase,
+                isRunning = isRunning,
+                statusColor = statusColor,
+                onStart = onStart,
+                onStop = onStop,
+                onRestart = onRestart,
+                onOpenTab = { selectedTab = it },
+                onBackup = onBackup,
+                onDeleteServer = onDeleteServer,
+                onSaveNetworkConfig = onSaveNetworkConfig,
+                onSaveCnameTarget = onSaveCnameTarget,
+                onStartPinggyTunnel = onStartPinggyTunnel,
+                onStopPinggyTunnel = onStopPinggyTunnel,
+                onRefreshPinggyTunnel = onRefreshPinggyTunnel,
+                onDetectPublicIp = onDetectPublicIp,
+                onProbeMinecraft = onProbeMinecraft
+            )
+            1 -> ServerOptionsEditor(state.serverPropertiesText, onSaveProperties)
+            2 -> ProConsoleTab(
+                state = state,
+                onSendCommand = onSendCommand,
+                onReconnectStream = onStartConsoleStream,
+                onClearConsole = onClearConsole,
+                onClearHistory = onClearCommandHistory,
+                onExportLog = onExportConsoleLog
+            )
+            3 -> AternosPlayersTab(onSendCommand)
+            4 -> AternosSoftwareTab(server, def, state, onFetchVersions, onSwitchSoftwareVersion)
+            5 -> AternosWorldsTab({ onBackup(BackupDestination.DEVICE) }, onSendCommand, onResetOrCreateWorld)
+            6 -> AternosFilesTab(
+                state = state,
+                onRefreshFiles = onRefreshFiles,
+                onReadFile = onReadFile,
+                onSaveFile = onSaveFile,
+                onCreateFile = onSaveFile,
+                onCreateFolder = onCreateFolder,
+                onDeleteEntry = onDeleteEntry,
+                onUploadFile = onUploadFile,
+                onUploadFolder = onUploadFolder,
+                onUploadZipExtract = onUploadZipExtract
+            )
+            7 -> LiveMapTab(
+                server = server,
+                savedMapUrl = state.localPrefs.serverMapUrls[server.id].orEmpty(),
+                onSaveMapUrl = onSaveMapUrl,
+                onSendCommand = onSendCommand
+            )
+            8 -> ServerAddonsBrowserTab(
+                isPluginTab = true,
+                isCompatibleServer = def.addonEcosystem == AddonEcosystem.BUKKIT_PLUGIN || def.id == "CUSTOM",
+                server = server,
+                state = state,
+                onSearchAddons = onSearchAddons,
+                onResolveUrl = onResolveAddon,
+                onInstallModrinth = onInstallModrinthAddon,
+                onInstallResolvedFile = onInstallResolvedAddon,
+                onDismissError = onDismissAddonError
+            )
+            9 -> ServerAddonsBrowserTab(
+                isPluginTab = false,
+                isCompatibleServer = (def.addonEcosystem != AddonEcosystem.BUKKIT_PLUGIN && def.addonEcosystem != AddonEcosystem.VANILLA_NONE) || def.id == "CUSTOM",
+                server = server,
+                state = state,
+                onSearchAddons = onSearchAddons,
+                onResolveUrl = onResolveAddon,
+                onInstallModrinth = onInstallModrinthAddon,
+                onInstallResolvedFile = onInstallResolvedAddon,
+                onDismissError = onDismissAddonError
+            )
+        }
+    }
+
+    if (showMenuSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showMenuSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            containerColor = lunar.glassCard
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(tr("srv_menu_title"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                val rows = ATERNOS_MENU_ITEMS.chunked(2)
+                rows.forEach { pair ->
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        pair.forEach { item ->
+                            val active = selectedTab == item.index
+                            Surface(
+                                onClick = {
+                                    selectedTab = item.index
+                                    showMenuSheet = false
+                                },
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (active) MaterialTheme.colorScheme.primary else lunar.fieldSurface,
+                                border = if (active) null else BorderStroke(1.dp, lunar.cardBorder),
+                                modifier = Modifier.weight(1f).heightIn(min = 54.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        item.icon,
+                                        contentDescription = null,
+                                        tint = if (active) Color.White else MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Text(
+                                        tr(item.labelKey),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (active) Color.White else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
+                Spacer(Modifier.height(18.dp))
+            }
         }
     }
 }
 
 @Composable
-private fun OverviewTab(
+private fun QuickNavPill(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val lunar = LocalLunarColors.current
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = if (selected) MaterialTheme.colorScheme.primary else lunar.fieldSurface,
+        border = if (selected) null else BorderStroke(1.dp, lunar.cardBorder),
+        modifier = modifier.heightIn(min = 48.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                icon,
+                contentDescription = label,
+                tint = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun AternosServerHomeTab(
     server: ServerMetadata,
+    state: MoonHostUiState,
     softwareSubtitle: String,
+    phase: ServerRuntimePhase,
+    isRunning: Boolean,
+    statusColor: Color,
     onStart: () -> Unit,
     onStop: () -> Unit,
-    onBackup: () -> Unit
+    onRestart: () -> Unit,
+    onOpenTab: (Int) -> Unit,
+    onBackup: (BackupDestination) -> Unit,
+    onDeleteServer: (backupFirst: Boolean, destination: BackupDestination) -> Unit,
+    onSaveNetworkConfig: (ServerNetworkMode, String, Int, String) -> Unit,
+    onSaveCnameTarget: (String) -> Unit,
+    onStartPinggyTunnel: () -> Unit,
+    onStopPinggyTunnel: () -> Unit,
+    onRefreshPinggyTunnel: () -> Unit,
+    onDetectPublicIp: (((String) -> Unit) -> Unit),
+    onProbeMinecraft: (String, Int) -> Unit
 ) {
     val lunar = LocalLunarColors.current
+    val clipboard = LocalClipboardManager.current
+    var showDeleteDialog by remember { mutableStateOf(false) }
+    var deleteBackupDest by remember { mutableStateOf(BackupDestination.DEVICE) }
+    var netMode by remember(server.id, server.networkMode) { mutableStateOf(ServerNetworkMode.fromKey(server.networkMode)) }
+    var netAddress by remember(server.id, server.publicAddress) { mutableStateOf(server.publicAddress) }
+    var netPortText by remember(server.id, server.publicPort) { mutableStateOf(server.effectivePlayerPort().toString()) }
+    var netNote by remember(server.id, server.externalRelayNote) { mutableStateOf(server.externalRelayNote) }
+    var cnameTarget by remember(server.id, state.localPrefs.serverCnameTargets[server.id]) {
+        mutableStateOf(state.localPrefs.serverCnameTargets[server.id].orEmpty())
+    }
+    var cnameError by remember { mutableStateOf<String?>(null) }
+
+    val displayAddress = when {
+        state.activeTunnelAddress.isNotBlank() -> state.activeTunnelAddress
+        else -> {
+            val h = server.effectivePlayerHost(state.activeConnection?.host ?: "127.0.0.1")
+            "$h:${server.effectivePlayerPort()}"
+        }
+    }
+    val isBusy = phase == ServerRuntimePhase.CHECKING ||
+        phase == ServerRuntimePhase.DOWNLOADING_JAR ||
+        phase == ServerRuntimePhase.STARTING ||
+        phase == ServerRuntimePhase.STOPPING
+    val statusDetail = state.detailFor(server.id)
+
     LazyColumn(
-        contentPadding = PaddingValues(18.dp),
+        contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // ATERNOS HERO CARD: Address + Status Bar + Big Start/Stop/Restart Buttons
         item {
             GlassCard {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                // Copyable Player Address Pill
+                Surface(
+                    onClick = { clipboard.setText(AnnotatedString(displayAddress)) },
+                    shape = RoundedCornerShape(14.dp),
+                    color = lunar.fieldSurface,
+                    border = BorderStroke(1.dp, lunar.cardBorder),
+                    modifier = Modifier.fillMaxWidth().testTag("server_copy_address_card")
                 ) {
-                    TintedIconBadge(Icons.Rounded.Terminal, MaterialTheme.colorScheme.primary, 38.dp)
-                    Text("Lifecycle Control", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                }
-                Text(
-                    "Servers run inside detached Termux tmux sessions protected by flock and PID-start-time verification.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    GradientPrimaryButton(
-                        text = tr("start"),
-                        icon = Icons.Rounded.PlayArrow,
-                        onClick = onStart,
-                        modifier = Modifier.weight(1f),
-                        testTag = "server_start_button"
-                    )
-                    Button(
-                        onClick = onStop,
-                        shape = RoundedCornerShape(18.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 52.dp)
-                            .testTag("server_stop_button")
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(tr("stop"), fontWeight = FontWeight.Bold)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(tr("srv_player_address"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                text = displayAddress,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy address", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                     }
                 }
+
+                // Big Aternos Status Bar
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = statusColor.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, statusColor.copy(alpha = 0.42f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            if (isBusy) {
+                                CircularProgressIndicator(modifier = Modifier.size(20.dp), color = statusColor, strokeWidth = 2.5.dp)
+                            } else {
+                                Box(modifier = Modifier.size(12.dp).background(statusColor, CircleShape))
+                            }
+                            Text(
+                                text = when (phase) {
+                                    ServerRuntimePhase.CHECKING -> tr("srv_status_checking")
+                                    ServerRuntimePhase.DOWNLOADING_JAR -> tr("srv_status_downloading")
+                                    ServerRuntimePhase.STARTING -> tr("srv_status_starting")
+                                    ServerRuntimePhase.STOPPING -> tr("srv_status_stopping")
+                                    ServerRuntimePhase.ERROR -> tr("srv_status_error")
+                                    ServerRuntimePhase.RUNNING -> tr("srv_status_online")
+                                    ServerRuntimePhase.IDLE -> if (isRunning) tr("srv_status_online") else tr("srv_status_offline")
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = statusColor
+                            )
+                        }
+                        if (isBusy) {
+                            LinearProgressIndicator(
+                                color = statusColor,
+                                trackColor = statusColor.copy(alpha = 0.2f),
+                                modifier = Modifier.fillMaxWidth().height(5.dp)
+                            )
+                        }
+                        if (statusDetail.isNotBlank()) {
+                            Text(
+                                text = statusDetail,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                // Primary Aternos Action Row
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    if (!isRunning) {
+                        Button(
+                            onClick = onStart,
+                            enabled = !isBusy,
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = lunar.online),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 56.dp)
+                                .testTag("server_start_button")
+                        ) {
+                            if (isBusy) CircularProgressIndicator(modifier = Modifier.size(20.dp), color = Color.White, strokeWidth = 2.5.dp)
+                            else {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(24.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(tr("start"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
+                            }
+                        }
+                    } else {
+                        Button(
+                            onClick = onStop,
+                            enabled = !isBusy,
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 56.dp)
+                                .testTag("server_stop_button")
+                        ) {
+                            Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(22.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(tr("stop"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
+                        }
+                        OutlinedButton(
+                            onClick = onRestart,
+                            enabled = !isBusy,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.heightIn(min = 56.dp).testTag("server_restart_button")
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = tr("restart"), modifier = Modifier.size(22.dp))
+                        }
+                    }
+                }
+
+                // Quick link directly into Console to see live colored [INFO]/[ERROR] logs
                 FrostedPillButton(
-                    text = tr("create_backup"),
+                    text = tr("srv_open_console_logs"),
                     leadingContent = {
-                        TintedIconBadge(Icons.Rounded.Backup, lunar.teal, 30.dp)
+                        Icon(Icons.Rounded.Terminal, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                     },
-                    onClick = onBackup
+                    onClick = { onOpenTab(2) },
+                    testTag = "srv_open_console_button"
                 )
             }
         }
+
+        // Aternos 2x2 Info Tiles (Software, Version, RAM, Port)
+        item {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                InfoTile(tr("software_label"), server.software, Icons.Rounded.Dns, MaterialTheme.colorScheme.primary, Modifier.weight(1f)) { onOpenTab(4) }
+                InfoTile(tr("version_label"), server.minecraftVersion, Icons.Rounded.Refresh, lunar.violet, Modifier.weight(1f)) { onOpenTab(4) }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                InfoTile("RAM", "${server.ramMb} MB", Icons.Rounded.Memory, lunar.teal, Modifier.weight(1f)) { onOpenTab(1) }
+                InfoTile("Port", server.serverPort.toString(), Icons.Rounded.Public, lunar.online, Modifier.weight(1f)) { onOpenTab(1) }
+            }
+        }
+
+        // Quick Backups Strip
         item {
             GlassCard {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    TintedIconBadge(Icons.Rounded.Dns, lunar.violet, 38.dp)
-                    Text("Runtime Details", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                }
-                Text(
-                    "Directory: ~/MoonHost/servers/${server.directoryName}",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace
-                )
-                Text("Software: ${server.software} — $softwareSubtitle", style = MaterialTheme.typography.bodySmall)
-                Text("Recommended Java: OpenJDK ${server.javaMajor}", style = MaterialTheme.typography.bodySmall)
-                Text("Heap Allocation: ${server.ramMb} MB (-Xmx)", style = MaterialTheme.typography.bodySmall)
-                Text("Fencing Token: #${server.lockFencingToken}", style = MaterialTheme.typography.bodySmall)
-            }
-        }
-    }
-}
-
-@Composable
-private fun ConsoleTab(
-    state: MoonHostUiState,
-    onSendCommand: (String) -> Unit,
-    onReconnectStream: () -> Unit
-) {
-    val lunar = LocalLunarColors.current
-    var cmd by remember { mutableStateOf("") }
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            StatusPill(
-                label = if (state.isConsoleStreaming) "Live Tail Active" else "Stream Disconnected",
-                color = if (state.isConsoleStreaming) lunar.online else lunar.warning
-            )
-            Surface(
-                onClick = onReconnectStream,
-                shape = RoundedCornerShape(14.dp),
-                color = lunar.glassCard,
-                border = BorderStroke(1.dp, lunar.cardBorder),
-                modifier = Modifier.heightIn(min = 44.dp)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
-                    Text(tr("reconnect"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                }
-            }
-        }
-        // High-contrast dark terminal strictly inside the log viewport
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
-            shape = RoundedCornerShape(22.dp),
-            color = TerminalViewportBg,
-            border = BorderStroke(1.dp, Color(0xFF1F3868)),
-            shadowElevation = 6.dp
-        ) {
-            LazyColumn(
-                contentPadding = PaddingValues(14.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                if (state.consoleLines.isEmpty()) {
-                    item {
-                        Text(
-                            "No live console lines yet. Connect Termux SSH and start the server to stream logs/latest.log.",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace,
-                            color = Color(0xFF93C5FD)
-                        )
-                    }
-                } else {
-                    items(state.consoleLines) { line ->
-                        Text(
-                            line,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace,
-                            color = Color(0xFFE6EEFF)
-                        )
-                    }
-                }
-            }
-        }
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            FrostedTextField(
-                value = cmd,
-                onValueChange = { cmd = it },
-                placeholder = "Enter command (e.g. list, say hi)",
-                leadingIcon = Icons.Rounded.Code,
-                modifier = Modifier.weight(1f),
-                testTag = "console_command_input"
-            )
-            Surface(
-                onClick = { onSendCommand(cmd); cmd = "" },
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primary,
-                shadowElevation = 6.dp,
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .size(52.dp)
-                    .testTag("console_send_button")
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        Icons.AutoMirrored.Rounded.Send,
-                        contentDescription = "Send command",
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp)
+                Text(tr("nav_backups"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    FrostedPillButton(
+                        text = tr("backup_dest_device"),
+                        leadingContent = { TintedIconBadge(Icons.Rounded.PhoneAndroid, lunar.online, 28.dp) },
+                        onClick = { onBackup(BackupDestination.DEVICE) },
+                        modifier = Modifier.weight(1f),
+                        testTag = "server_backup_device_button"
+                    )
+                    FrostedPillButton(
+                        text = tr("backup_dest_drive"),
+                        leadingContent = { TintedIconBadge(Icons.Rounded.CloudUpload, MaterialTheme.colorScheme.primary, 28.dp) },
+                        onClick = { onBackup(BackupDestination.GOOGLE_DRIVE) },
+                        modifier = Modifier.weight(1f),
+                        testTag = "server_backup_drive_button"
                     )
                 }
             }
         }
-    }
-}
 
-@Composable
-private fun PlayersTab(onSendCommand: (String) -> Unit) {
-    val lunar = LocalLunarColors.current
-    var playerName by remember { mutableStateOf("") }
-    LazyColumn(contentPadding = PaddingValues(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // Network Connectivity (LAN / Pinggy free.pinggy.io:443 / Domain CNAME+SRV)
         item {
             GlassCard {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    TintedIconBadge(Icons.Rounded.Group, lunar.teal, 38.dp)
-                    Text("Player Moderation", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                }
-                Text(
-                    "Commands execute directly inside the server tmux session.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                FrostedTextField(
-                    value = playerName,
-                    onValueChange = { playerName = it },
-                    placeholder = "Player Username",
-                    leadingIcon = Icons.Rounded.Group
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(onClick = { if (playerName.isNotBlank()) onSendCommand("op $playerName") }, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("OP") }
-                    OutlinedButton(onClick = { if (playerName.isNotBlank()) onSendCommand("deop $playerName") }, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("De-OP") }
-                    OutlinedButton(onClick = { if (playerName.isNotBlank()) onSendCommand("whitelist add $playerName") }, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Whitelist") }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(onClick = { if (playerName.isNotBlank()) onSendCommand("kick $playerName") }, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Kick") }
-                    OutlinedButton(onClick = { if (playerName.isNotBlank()) onSendCommand("ban $playerName") }, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Ban") }
-                    OutlinedButton(onClick = { onSendCommand("list") }, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("List") }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun FilesTab(state: MoonHostUiState, onRefreshFiles: (String) -> Unit) {
-    val lunar = LocalLunarColors.current
-    LazyColumn(contentPadding = PaddingValues(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item {
-            GlassCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        "/${state.currentFileSubPath}",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontFamily = FontFamily.Monospace,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (state.currentFileSubPath.isNotEmpty()) {
-                            OutlinedButton(
-                                onClick = {
-                                    val parent = state.currentFileSubPath.substringBeforeLast('/', "")
-                                    onRefreshFiles(parent)
-                                },
-                                shape = RoundedCornerShape(12.dp)
-                            ) { Text("Up") }
-                        }
-                        Surface(
-                            onClick = { onRefreshFiles(state.currentFileSubPath) },
-                            shape = CircleShape,
-                            color = lunar.fieldSurface,
-                            modifier = Modifier.minimumInteractiveComponentSize().size(44.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = "Refresh files", tint = MaterialTheme.colorScheme.primary)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if (state.remoteFiles.isEmpty()) {
-            item {
-                GlassCard {
-                    Text(
-                        "No remote files listed. Connect Termux SSH to browse SFTP files.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        } else {
-            items(state.remoteFiles, key = { it.path }) { entry ->
-                GlassCard(
-                    onClick = if (entry.isDirectory) { { onRefreshFiles(entry.path) } } else null,
-                    cornerRadius = 18.dp,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
-                ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        TintedIconBadge(
-                            icon = if (entry.isDirectory) Icons.Rounded.Folder else Icons.Rounded.InsertDriveFile,
-                            tint = if (entry.isDirectory) MaterialTheme.colorScheme.primary else lunar.teal,
-                            size = 38.dp
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(entry.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                            if (!entry.isDirectory) {
-                                Text("${entry.sizeBytes} bytes", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        TintedIconBadge(Icons.Rounded.Public, lunar.teal, 38.dp)
+                        Text(tr("net_section_title"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    }
+                    StatusPill(tr(netMode.labelKey()), MaterialTheme.colorScheme.primary, dot = false)
+                }
+                NetworkModeEditor(
+                    mode = netMode,
+                    address = netAddress,
+                    portText = netPortText,
+                    note = netNote,
+                    isDetectingIp = state.isDetectingPublicIp,
+                    onModeChange = { netMode = it; cnameError = null },
+                    onAddressChange = { netAddress = it },
+                    onPortChange = { netPortText = it },
+                    onNoteChange = { netNote = it },
+                    onDetectPublicIp = { onDetectPublicIp { detected -> netAddress = detected } },
+                    cnameTarget = cnameTarget,
+                    onCnameTargetChange = { cnameTarget = it; cnameError = null },
+                    isTunnelRunning = state.isTunnelRunning,
+                    isTunnelBusy = state.isTunnelBusy,
+                    activeTunnelAddress = state.activeTunnelAddress,
+                    onStartPinggyTunnel = onStartPinggyTunnel,
+                    onStopPinggyTunnel = onStopPinggyTunnel,
+                    onRefreshPinggyTunnel = onRefreshPinggyTunnel
+                )
+                if (!cnameError.isNullOrBlank()) {
+                    Text(cnameError!!, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
+                }
+                val cnameRequiredMsg = tr("domain_cname_required_error")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    GradientPrimaryButton(
+                        text = tr("save"),
+                        onClick = {
+                            if (netMode == ServerNetworkMode.CUSTOM_DOMAIN && cnameTarget.isBlank()) {
+                                cnameError = cnameRequiredMsg
+                                return@GradientPrimaryButton
+                            }
+                            cnameError = null
+                            onSaveCnameTarget(cnameTarget.trim())
+                            onSaveNetworkConfig(
+                                netMode,
+                                netAddress.trim(),
+                                netPortText.toIntOrNull() ?: server.serverPort.toInt(),
+                                netNote.trim()
+                            )
+                        },
+                        modifier = Modifier.weight(1f),
+                        testTag = "save_network_config_button"
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            val host = netAddress.trim().ifBlank { state.activeConnection?.host ?: "127.0.0.1" }
+                            val port = netPortText.toIntOrNull() ?: server.effectivePlayerPort()
+                            onProbeMinecraft(host, port)
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.heightIn(min = 52.dp)
+                    ) {
+                        Text(tr("net_ping_short"))
+                    }
+                }
+            }
+        }
+
+        // Runtime Info + Danger Zone
+        item {
+            GlassCard {
+                Text("Runtime: $softwareSubtitle", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text("Directory: ~/MoonHost/servers/${server.directoryName}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                Text("Java: OpenJDK ${server.javaMajor} • Fencing #${server.lockFencingToken}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+
+        item {
+            GlassCard {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TintedIconBadge(Icons.Rounded.DeleteForever, MaterialTheme.colorScheme.error, 38.dp)
+                    Text(tr("delete_server_title"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                }
+                Text(tr("delete_server_card_desc"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Button(
+                    onClick = { showDeleteDialog = true },
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp).testTag("server_delete_button")
+                ) {
+                    Icon(Icons.Rounded.DeleteForever, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(tr("delete_server_button"), fontWeight = FontWeight.Bold)
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+
+    if (showDeleteDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeleteDialog = false },
+            shape = RoundedCornerShape(24.dp),
+            icon = { TintedIconBadge(Icons.Rounded.WarningAmber, MaterialTheme.colorScheme.error, 46.dp) },
+            title = { Text(tr("delete_server_dialog_title", server.name), fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(tr("delete_server_dialog_warning"), style = MaterialTheme.typography.bodySmall)
+                    Text(tr("delete_server_backup_choice"), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            BackupDestination.DEVICE to tr("backup_dest_device"),
+                            BackupDestination.GOOGLE_DRIVE to tr("backup_dest_drive")
+                        ).forEach { (dest, label) ->
+                            val selected = deleteBackupDest == dest
+                            Surface(
+                                onClick = { deleteBackupDest = dest },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primary else lunar.fieldSurface,
+                                border = if (selected) null else BorderStroke(1.dp, lunar.cardBorder),
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
+                                    Text(label, style = MaterialTheme.typography.labelSmall, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                }
                             }
                         }
                     }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SoftwareTab(server: ServerMetadata, def: com.example.core.network.MinecraftSoftwareDef) {
-    val lunar = LocalLunarColors.current
-    LazyColumn(contentPadding = PaddingValues(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item {
-            GlassCard {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    TintedIconBadge(Icons.Rounded.Code, lunar.violet, 40.dp)
-                    Column {
-                        Text("${def.displayName} ${server.minecraftVersion}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Text(def.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    GradientPrimaryButton(
+                        text = tr("delete_backup_first"),
+                        icon = if (deleteBackupDest == BackupDestination.GOOGLE_DRIVE) Icons.Rounded.CloudUpload else Icons.Rounded.Backup,
+                        onClick = { showDeleteDialog = false; onDeleteServer(true, deleteBackupDest) },
+                        testTag = "delete_with_backup_button"
+                    )
+                    Button(
+                        onClick = { showDeleteDialog = false; onDeleteServer(false, deleteBackupDest) },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("delete_without_backup_button")
+                    ) {
+                        Text(tr("delete_without_backup"), fontWeight = FontWeight.Bold)
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StatusPill(def.supportKind.name, MaterialTheme.colorScheme.primary, dot = false)
-                    StatusPill(def.addonEcosystem.name, lunar.teal, dot = false)
-                }
-                if (def.notice != null) {
-                    Text(def.notice, style = MaterialTheme.typography.bodySmall, color = lunar.warning)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun OptionsTab(initialProps: String, onSave: (String) -> Unit) {
-    val lunar = LocalLunarColors.current
-    var content by remember(initialProps) { mutableStateOf(initialProps) }
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            TintedIconBadge(Icons.Rounded.Tune, MaterialTheme.colorScheme.primary, 36.dp)
-            Text("server.properties Editor", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-        }
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = lunar.fieldSurface,
-            border = BorderStroke(1.dp, lunar.cardBorder),
-            shadowElevation = 4.dp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-        ) {
-            OutlinedTextField(
-                value = content,
-                onValueChange = { content = it },
-                modifier = Modifier.fillMaxSize(),
-                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = Color.Transparent,
-                    unfocusedBorderColor = Color.Transparent,
-                    focusedContainerColor = Color.Transparent,
-                    unfocusedContainerColor = Color.Transparent
-                ),
-                placeholder = { Text("Connect SSH to load server.properties") }
-            )
-        }
-        GradientPrimaryButton(
-            text = tr("save"),
-            onClick = { onSave(content) },
-            testTag = "save_properties_button"
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { showDeleteDialog = false }) { Text(tr("cancel")) } }
         )
     }
 }
 
 @Composable
-private fun WorldsTab(onBackup: () -> Unit, onSendCommand: (String) -> Unit) {
-    val lunar = LocalLunarColors.current
-    LazyColumn(contentPadding = PaddingValues(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item {
-            GlassCard {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    TintedIconBadge(Icons.Rounded.Public, lunar.online, 38.dp)
-                    Text("World Safety Controls", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                }
-                Text(
-                    "Flush world chunks safely before copying or restoring world folders (world, world_nether, world_the_end).",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                FrostedPillButton(text = "Flush World Saves (save-all flush)", onClick = { onSendCommand("save-all flush") })
-                FrostedPillButton(text = "Force Restore Saving (save-on)", onClick = { onSendCommand("save-on") })
-                GradientPrimaryButton(text = tr("create_backup"), icon = Icons.Rounded.Backup, onClick = onBackup)
-            }
-        }
-    }
-}
-
-@Composable
-private fun AddonResolverTab(
+private fun InfoTile(
     label: String,
-    isCompatibleServer: Boolean,
-    server: ServerMetadata,
-    state: MoonHostUiState,
-    onResolve: (String, String, String) -> Unit,
-    onDismissError: () -> Unit
+    value: String,
+    icon: ImageVector,
+    tint: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
 ) {
     val lunar = LocalLunarColors.current
-    var url by remember { mutableStateOf("") }
-    LazyColumn(contentPadding = PaddingValues(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item {
-            GlassCard {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    TintedIconBadge(Icons.Rounded.Extension, lunar.violet, 38.dp)
-                    Text("$label URL Resolver", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                }
-                Text(
-                    "Supports Modrinth v2, GitHub Releases, GitLab Releases v4, direct HTTPS .jar/.zip, and CurseForge (when configured in Secrets).",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (!isCompatibleServer) {
-                    Text(
-                        "Warning: ${server.software} is not compatible with this addon ecosystem. MoonHost will warn and block incompatible installs.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
-                FrostedTextField(
-                    value = url,
-                    onValueChange = { url = it },
-                    placeholder = "https://modrinth.com/plugin/...",
-                    leadingIcon = Icons.Rounded.Search,
-                    testTag = "addon_url_input"
-                )
-                if (state.isResolvingAddon) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                        CircularProgressIndicator(modifier = Modifier.size(26.dp))
-                    }
-                } else {
-                    GradientPrimaryButton(
-                        text = "Inspect & Verify Compatibility",
-                        enabled = url.isNotBlank(),
-                        onClick = { onResolve(url, server.software, server.minecraftVersion) },
-                        testTag = "addon_resolve_button"
-                    )
-                }
-            }
-        }
-        if (state.addonError != null) {
-            item { ErrorBanner(error = state.addonError, onDismiss = onDismissError) }
-        }
-        items(state.resolvedAddons, key = { it.downloadUrl }) { item ->
-            GlassCard {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(item.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                        Text("${item.fileName} • ${item.versionLabel} (${item.source.label})", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    StatusPill(item.ecosystem.name.substringBefore('_'), MaterialTheme.colorScheme.primary, dot = false)
-                }
-                if (item.compatibilityWarning != null) {
-                    Text(
-                        item.compatibilityWarning,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (item.compatibilityWarning.startsWith("INCOMPATIBLE")) MaterialTheme.colorScheme.error else lunar.warning
-                    )
-                }
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(18.dp),
+        color = lunar.glassCard,
+        border = BorderStroke(1.dp, lunar.cardBorder),
+        modifier = modifier.heightIn(min = 66.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            TintedIconBadge(icon, tint, 34.dp)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                Text(value, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }

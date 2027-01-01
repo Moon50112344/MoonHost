@@ -176,6 +176,40 @@ object TermuxScripts {
               echo "SRV|${'$'}ID|${'$'}STATE|${'$'}SAVEOFF|${'$'}RESTORE_PENDING"
             done
             ;;
+          delete)
+            case "${'$'}SRV_ID" in
+              ""|*.*|*/*|*[!a-zA-Z0-9_-]*)
+                echo "INVALID_SERVER_ID"
+                exit 9
+                ;;
+            esac
+            DIR="${'$'}BASE/servers/${'$'}SRV_ID"
+            if [ ! -d "${'$'}DIR" ]; then
+              echo "DELETED"
+              exit 0
+            fi
+            exec 9>"${'$'}DIR/.lock"
+            flock -n 9 || { echo "LOCK_BUSY"; exit 3; }
+            check_fencing "${'$'}DIR" "${'$'}TOKEN"
+            if tmux has-session -t "mh_${'$'}SRV_ID" 2>/dev/null; then
+              tmux send-keys -t "mh_${'$'}SRV_ID" -l -- "stop"
+              tmux send-keys -t "mh_${'$'}SRV_ID" Enter
+              i=0
+              while [ "${'$'}i" -lt 15 ] && tmux has-session -t "mh_${'$'}SRV_ID" 2>/dev/null; do
+                sleep 1
+                i=$((i + 1))
+              done
+            fi
+            if is_verified_alive "${'$'}DIR" "${'$'}SRV_ID"; then
+              PID=$(grep -o '"pid":[0-9]*' "${'$'}DIR/.moonhost_run.json" | head -n1 | cut -d: -f2 || echo "")
+              [ -n "${'$'}PID" ] && [ "${'$'}PID" -gt 1 ] && kill -TERM "${'$'}PID" 2>/dev/null || true
+              sleep 2
+              is_verified_alive "${'$'}DIR" "${'$'}SRV_ID" && [ "${'$'}PID" -gt 1 ] && kill -KILL "${'$'}PID" 2>/dev/null || true
+            fi
+            exec 9>&-
+            rm -rf "${'$'}DIR"
+            echo "DELETED"
+            ;;
           emergency-stop-all)
             for D in "${'$'}BASE/servers/"*; do
               [ -d "${'$'}D" ] || continue

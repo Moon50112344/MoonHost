@@ -99,24 +99,24 @@ class MainActivity : ComponentActivity() {
             ) {
                 MoonHostTheme(themeMode = themeMode) {
                     val user = currentUser
+                    val isVerified = AuthManager.isVerifiedUser(user)
+                    val l = { key: String -> LocalizationManager.string(localPrefs.languageCode, key) }
+
                     if (!localPrefs.introSeen && user == null) {
                         IntroScreen(
                             languageCode = localPrefs.languageCode,
                             onLanguageSelected = { code -> scope.launch { prefsStore.setLanguageCode(code) } },
                             onGetStarted = { scope.launch { prefsStore.setIntroSeen(true) } }
                         )
-                    } else if (user == null) {
-                        val otpClient = remember { com.example.core.data.AuthOtpBackendClient() }
-                        var unauthOtpState by remember { mutableStateOf<com.example.core.data.OtpChallenge?>(null) }
-                        var unauthBanner by remember { mutableStateOf<String?>(null) }
+                    } else if (user == null || !isVerified) {
+                        var authBanner by remember { mutableStateOf<String?>(null) }
 
                         AuthScreen(
                             languageCode = localPrefs.languageCode,
                             isLoading = authLoading,
-                            isOtpBackendConfigured = otpClient.isConfigured,
-                            otpChallenge = unauthOtpState,
+                            pendingVerificationEmail = if (user != null && !isVerified) user.email else null,
                             error = authError,
-                            statusBanner = unauthBanner,
+                            statusBanner = authBanner,
                             rememberedEmail = localPrefs.rememberedEmail,
                             initialRememberMe = localPrefs.rememberMe,
                             onRememberMeChanged = { enabled, mail ->
@@ -130,6 +130,7 @@ class MainActivity : ComponentActivity() {
                             },
                             onGoogleSignIn = {
                                 authError = null
+                                authBanner = null
                                 authLoading = true
                                 AuthManager.onGoogleSignInClicked(
                                     context = context,
@@ -141,7 +142,7 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onAuthError = { msg ->
                                         authLoading = false
-                                        authError = MoonHostError.fromCode(MoonHostErrorCode.INVALID_CREDENTIALS, msg)
+                                        authError = MoonHostError.fromCode(MoonHostErrorCode.AUTH_ERROR, msg)
                                     },
                                     onAuthCancelled = { authLoading = false }
                                 )
@@ -150,23 +151,35 @@ class MainActivity : ComponentActivity() {
                                 scope.launch {
                                     authLoading = true
                                     authError = null
-                                    when (val r = otpClient.login(email, pass)) {
-                                        is com.example.core.data.AuthBackendResult.Success -> unauthOtpState = r.data
-                                        is com.example.core.data.AuthBackendResult.Error -> authError = r.error
+                                    authBanner = null
+                                    val res = AuthManager.signInWithEmail(email, pass)
+                                    if (res.isSuccess) {
+                                        val signedIn = res.getOrNull()
+                                        currentUser = signedIn
+                                        if (signedIn != null && !signedIn.isEmailVerified) {
+                                            authBanner = l("verify_link_resent_banner")
+                                        }
+                                    } else {
+                                        val ex = res.exceptionOrNull()
+                                        authError = mapAuthError(ex, l)
                                     }
                                     authLoading = false
                                 }
                             },
                             onEmailRegister = { email, pass, confirm ->
                                 if (pass != confirm) {
-                                    authError = MoonHostError.fromCode(MoonHostErrorCode.INVALID_CREDENTIALS, "Passwords do not match.")
+                                    authError = MoonHostError.fromCode(MoonHostErrorCode.AUTH_ERROR, l("auth_err_password_mismatch"))
                                 } else {
                                     scope.launch {
                                         authLoading = true
                                         authError = null
-                                        when (val r = otpClient.register(email, pass)) {
-                                            is com.example.core.data.AuthBackendResult.Success -> unauthOtpState = r.data
-                                            is com.example.core.data.AuthBackendResult.Error -> authError = r.error
+                                        authBanner = null
+                                        val res = AuthManager.registerWithEmail(email, pass)
+                                        if (res.isSuccess) {
+                                            currentUser = res.getOrNull()
+                                            authBanner = l("verify_link_resent_banner")
+                                        } else {
+                                            authError = mapAuthError(res.exceptionOrNull(), l)
                                         }
                                         authLoading = false
                                     }
@@ -176,53 +189,59 @@ class MainActivity : ComponentActivity() {
                                 scope.launch {
                                     authLoading = true
                                     authError = null
-                                    when (val r = otpClient.forgotPassword(email)) {
-                                        is com.example.core.data.AuthBackendResult.Success -> unauthBanner = "If an account exists for $email, a reset email has been sent."
-                                        is com.example.core.data.AuthBackendResult.Error -> authError = r.error
+                                    authBanner = null
+                                    val res = AuthManager.sendPasswordReset(email)
+                                    if (res.isSuccess) {
+                                        authBanner = l("reset_link_sent_banner")
+                                    } else {
+                                        authError = mapAuthError(res.exceptionOrNull(), l)
                                     }
                                     authLoading = false
                                 }
                             },
-                            onVerifyOtp = { code ->
-                                val challenge = unauthOtpState ?: return@AuthScreen
+                            onCheckEmailVerified = {
+                                val pending = currentUser ?: return@AuthScreen
                                 scope.launch {
                                     authLoading = true
                                     authError = null
-                                    when (val r = otpClient.verifyOtp(challenge, code)) {
-                                        is com.example.core.data.AuthBackendResult.Success -> {
-                                            val signIn = AuthManager.signInWithVerifiedCustomToken(r.data.customToken)
-                                            if (signIn.isSuccess) {
-                                                unauthOtpState = null
-                                                currentUser = signIn.getOrNull()
-                                            } else {
-                                                authError = MoonHostError.fromCode(MoonHostErrorCode.UNKNOWN_ERROR, signIn.exceptionOrNull()?.message)
-                                            }
+                                    authBanner = null
+                                    val res = AuthManager.reloadAndCheckVerified(pending)
+                                    if (res.isSuccess) {
+                                        val refreshed = res.getOrNull()
+                                        currentUser = refreshed
+                                        if (refreshed?.isEmailVerified != true) {
+                                            authError = MoonHostError.fromCode(
+                                                MoonHostErrorCode.AUTH_ERROR,
+                                                l("verify_link_not_yet_verified")
+                                            )
                                         }
-                                        is com.example.core.data.AuthBackendResult.Error -> {
-                                            if (r.error.code == MoonHostErrorCode.OTP_INVALID) {
-                                                unauthOtpState = challenge.copy(remainingAttempts = (challenge.remainingAttempts - 1).coerceAtLeast(0))
-                                            }
-                                            authError = r.error
-                                        }
+                                    } else {
+                                        authError = mapAuthError(res.exceptionOrNull(), l)
                                     }
                                     authLoading = false
                                 }
                             },
-                            onResendOtp = {
-                                val challenge = unauthOtpState ?: return@AuthScreen
+                            onResendVerificationLink = {
+                                val pending = currentUser ?: return@AuthScreen
                                 scope.launch {
                                     authLoading = true
-                                    when (val r = otpClient.resendOtp(challenge)) {
-                                        is com.example.core.data.AuthBackendResult.Success -> {
-                                            unauthOtpState = r.data
-                                            unauthBanner = "New code sent to ${challenge.email}."
-                                        }
-                                        is com.example.core.data.AuthBackendResult.Error -> authError = r.error
+                                    authError = null
+                                    val res = AuthManager.sendVerificationEmail(pending)
+                                    if (res.isSuccess) {
+                                        authBanner = l("verify_link_resent_banner")
+                                    } else {
+                                        authError = mapAuthError(res.exceptionOrNull(), l)
                                     }
                                     authLoading = false
                                 }
                             },
-                            onCancelOtp = { unauthOtpState = null },
+                            onCancelVerification = {
+                                authError = null
+                                authBanner = null
+                                AuthManager.signOut(credentialManager, scope) {
+                                    currentUser = null
+                                }
+                            },
                             onDismissError = { authError = null }
                         )
                     } else {
@@ -295,6 +314,54 @@ class MainActivity : ComponentActivity() {
                                         state = state,
                                         viewModel = vm,
                                         userEmail = user.email,
+                                        hasPasswordProvider = AuthManager.hasPasswordProvider(user),
+                                        onChangePassword = { newPass, onDone ->
+                                            scope.launch {
+                                                val res = AuthManager.changeOrLinkPassword(user, newPass)
+                                                if (res.isSuccess) {
+                                                    vm.showBanner(l("account_password_updated"))
+                                                    onDone(true, null)
+                                                } else {
+                                                    onDone(false, mapAuthError(res.exceptionOrNull(), l).description)
+                                                }
+                                            }
+                                        },
+                                        onChangeLinkedEmail = { newEmail, onDone ->
+                                            scope.launch {
+                                                val res = AuthManager.changeLinkedEmail(user, newEmail)
+                                                if (res.isSuccess) {
+                                                    vm.showBanner(l("account_email_link_sent"))
+                                                    onDone(true, null)
+                                                } else {
+                                                    onDone(false, mapAuthError(res.exceptionOrNull(), l).description)
+                                                }
+                                            }
+                                        },
+                                        onDeleteAccount = { onDone ->
+                                            scope.launch {
+                                                val lastSignIn = user.metadata?.lastSignInTimestamp ?: 0L
+                                                if (System.currentTimeMillis() - lastSignIn > 270_000L) {
+                                                    onDone(false, l("auth_err_recent_login"))
+                                                    return@launch
+                                                }
+                                                val cloudRes = vm.purgeCloudDataForAccountDeletion()
+                                                if (cloudRes.isFailure) {
+                                                    val msg = cloudRes.exceptionOrNull()?.localizedMessage ?: l("auth_err_generic")
+                                                    onDone(false, msg)
+                                                    return@launch
+                                                }
+                                                val delRes = AuthManager.deleteCurrentAccount(user)
+                                                if (delRes.isSuccess) {
+                                                    prefsStore.setLastSyncedUid("")
+                                                    AuthManager.signOut(credentialManager, scope) {
+                                                        currentUser = null
+                                                    }
+                                                    onDone(true, null)
+                                                } else {
+                                                    onDone(false, mapAuthError(delRes.exceptionOrNull(), l).description)
+                                                }
+                                            }
+                                        },
                                         onSignOut = {
                                             vm.disconnectSsh()
                                             AuthManager.signOut(credentialManager, scope) {
@@ -308,6 +375,34 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    private fun mapAuthError(ex: Throwable?, l: (String) -> String): MoonHostError {
+        val rawMsg = ex?.localizedMessage.orEmpty()
+        val isProviderDisabled = rawMsg.contains("operation is not allowed", ignoreCase = true) ||
+            rawMsg.contains("operation-not-allowed", ignoreCase = true) ||
+            (ex is com.google.firebase.auth.FirebaseAuthException &&
+                ex.errorCode.equals("ERROR_OPERATION_NOT_ALLOWED", ignoreCase = true))
+        return when {
+            ex is IllegalArgumentException && ex.message == "ONLY_GMAIL" ->
+                MoonHostError.fromCode(MoonHostErrorCode.UNSUPPORTED_EMAIL_DOMAIN, l("auth_err_only_gmail"))
+            ex is IllegalArgumentException && ex.message == "WEAK_PASSWORD" ->
+                MoonHostError.fromCode(MoonHostErrorCode.AUTH_ERROR, l("auth_err_weak_password"))
+            ex is IllegalArgumentException && ex.message == "EMPTY_PASSWORD" ->
+                MoonHostError.fromCode(MoonHostErrorCode.AUTH_ERROR, l("auth_err_empty_password"))
+            ex is IllegalArgumentException && ex.message == "SAME_EMAIL" ->
+                MoonHostError.fromCode(MoonHostErrorCode.AUTH_ERROR, l("auth_err_same_email"))
+            isProviderDisabled ->
+                MoonHostError.fromCode(MoonHostErrorCode.EMAIL_PROVIDER_DISABLED, l("auth_err_email_provider_disabled"))
+            ex is com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException ->
+                MoonHostError.fromCode(MoonHostErrorCode.AUTH_ERROR, l("auth_err_recent_login"))
+            ex is com.google.firebase.auth.FirebaseAuthUserCollisionException ->
+                MoonHostError.fromCode(MoonHostErrorCode.ACCOUNT_LINK_REQUIRED, l("auth_err_email_exists"))
+            else -> MoonHostError.fromCode(
+                MoonHostErrorCode.AUTH_ERROR,
+                ex?.localizedMessage ?: l("auth_err_generic")
+            )
         }
     }
 }

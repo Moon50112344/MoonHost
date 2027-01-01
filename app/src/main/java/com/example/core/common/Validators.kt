@@ -39,6 +39,10 @@ object Validators {
 
     fun isValidServerDirName(name: String): Boolean = DIR_NAME_REGEX.matches(name.trim())
 
+    fun isValidWorldFolderName(name: String): Boolean = DIR_NAME_REGEX.matches(name.trim()) &&
+        name.trim() !in setOf(".", "..") &&
+        !name.trim().startsWith(".")
+
     fun sanitizeServerDirName(displayName: String): String {
         val cleaned = displayName.trim()
             .lowercase(Locale.ROOT)
@@ -51,6 +55,25 @@ object Validators {
     fun isValidServerName(name: String): Boolean {
         val trimmed = name.trim()
         return trimmed.isNotEmpty() && trimmed.length <= 40
+    }
+
+    fun isValidPublicHost(raw: String): Boolean {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return true
+        if (trimmed.length > 253) return false
+        if (trimmed.any { it.isWhitespace() || it in setOf('/', '\\', '?', '#', '@', ';', '&', '|', '$', '`', '\'', '"') }) {
+            return false
+        }
+        return Regex("^[a-zA-Z0-9.:\\[\\]_\\-]+$").matches(trimmed)
+    }
+
+    fun isValidArchiveName(name: String): Boolean {
+        val trimmed = name.trim()
+        return trimmed.length in 5..128 &&
+            !trimmed.contains('/') &&
+            !trimmed.contains('\\') &&
+            !trimmed.contains("..") &&
+            trimmed.endsWith(".tar.gz")
     }
 
     /**

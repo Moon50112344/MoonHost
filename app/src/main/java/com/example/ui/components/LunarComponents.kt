@@ -423,8 +423,8 @@ fun GlassCard(
 }
 
 /**
- * Glossy 3D metallic sapphire-to-sky-blue MoonHost crescent moon + sparkling 4-point star.
- * Multi-layered vector rendering stays razor-sharp at every DPI with zero box edge on any background.
+ * Unified 3D MoonHost launcher & in-app logo badge (glowing crescent moon + Minecraft voxel island).
+ * Uses the exact same artwork as the Android adaptive launcher icon for consistent branding.
  */
 @Composable
 fun MoonHostLogo(
@@ -432,141 +432,35 @@ fun MoonHostLogo(
     onDarkSky: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    Canvas(modifier = modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
+    val shape = RoundedCornerShape(size * 0.28f)
+    val rimColor = if (onDarkSky) Color(0xFFAAD4FF).copy(alpha = 0.72f) else Color(0xFF3A8BFF).copy(alpha = 0.42f)
+    val shadowColor = if (onDarkSky) Color(0xFF062568).copy(alpha = 0.55f) else Color(0xFF0A43B5).copy(alpha = 0.28f)
 
-        // Ambient luminous soft blue halo
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    (if (onDarkSky) Color(0xFF9AC8FF) else Color(0xFF2B88FF)).copy(alpha = if (onDarkSky) 0.42f else 0.24f),
-                    Color.Transparent
+    Box(
+        modifier = modifier
+            .size(size)
+            .shadow(
+                elevation = (size * 0.14f).coerceIn(4.dp, 16.dp),
+                shape = shape,
+                ambientColor = shadowColor,
+                spotColor = shadowColor
+            )
+            .clip(shape)
+            .background(Color(0xFF0249B3))
+            .border(
+                width = (size * 0.032f).coerceIn(1.dp, 2.5.dp),
+                brush = Brush.linearGradient(
+                    colors = listOf(Color.White.copy(alpha = 0.72f), rimColor)
                 ),
-                center = Offset(w * 0.48f, h * 0.54f),
-                radius = w * 0.52f
+                shape = shape
             ),
-            radius = w * 0.52f,
-            center = Offset(w * 0.48f, h * 0.54f)
-        )
-
-        val cx = w * 0.50f
-        val cy = h * 0.52f
-        val r = w * 0.38f
-
-        // Build clean bold crescent path with rounded inner pocket facing upper-right
-        val crescent = Path().apply {
-            moveTo(cx + r * 0.05f, cy - r * 0.96f)
-            cubicTo(
-                cx - r * 0.86f, cy - r * 0.88f,
-                cx - r * 1.12f, cy + r * 0.34f,
-                cx - r * 0.20f, cy + r * 0.95f
-            )
-            cubicTo(
-                cx + r * 0.44f, cy + r * 1.12f,
-                cx + r * 0.98f, cy + r * 0.68f,
-                cx + r * 0.96f, cy + r * 0.14f
-            )
-            cubicTo(
-                cx + r * 0.48f, cy + r * 0.54f,
-                cx - r * 0.28f, cy + r * 0.24f,
-                cx - r * 0.28f, cy - r * 0.38f
-            )
-            cubicTo(
-                cx - r * 0.28f, cy - r * 0.68f,
-                cx - r * 0.12f, cy - r * 0.86f,
-                cx + r * 0.05f, cy - r * 0.96f
-            )
-            close()
-        }
-
-        // Layer 1: Soft cobalt drop shadow offset slightly down for 3D depth
-        drawPath(
-            path = crescent,
-            color = if (onDarkSky) Color(0xFF0A39A6).copy(alpha = 0.38f) else Color(0xFF0B3EA8).copy(alpha = 0.18f),
-            style = Stroke(width = w * 0.05f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        )
-
-        // Layer 2: Rich glossy 3D metallic fill
-        drawPath(
-            path = crescent,
-            brush = if (onDarkSky) {
-                Brush.linearGradient(
-                    colors = listOf(Color(0xFFFFFFFF), Color(0xFFE8F4FF), Color(0xFFB3D7FF)),
-                    start = Offset(w * 0.18f, h * 0.16f),
-                    end = Offset(w * 0.82f, h * 0.88f)
-                )
-            } else {
-                Brush.linearGradient(
-                    colors = listOf(Color(0xFF39A0FF), Color(0xFF156CF6), Color(0xFF0A43B5)),
-                    start = Offset(w * 0.16f, h * 0.14f),
-                    end = Offset(w * 0.86f, h * 0.90f)
-                )
-            }
-        )
-
-        // Layer 3: Crisp glossy specular rim highlight along inner-top curve
-        if (!onDarkSky) {
-            val specularArc = Path().apply {
-                moveTo(cx + r * 0.02f, cy - r * 0.90f)
-                cubicTo(
-                    cx - r * 0.72f, cy - r * 0.80f,
-                    cx - r * 0.94f, cy + r * 0.16f,
-                    cx - r * 0.30f, cy + r * 0.74f
-                )
-            }
-            drawPath(
-                path = specularArc,
-                brush = Brush.linearGradient(
-                    colors = listOf(Color.White.copy(alpha = 0.85f), Color(0xFF93D0FF).copy(alpha = 0.35f), Color.Transparent),
-                    start = Offset(w * 0.20f, h * 0.15f),
-                    end = Offset(w * 0.45f, h * 0.82f)
-                ),
-                style = Stroke(width = w * 0.055f, cap = StrokeCap.Round)
-            )
-            // Inner crisp rim reflection
-            val innerRim = Path().apply {
-                moveTo(cx - r * 0.16f, cy - r * 0.62f)
-                cubicTo(
-                    cx - r * 0.24f, cy - r * 0.14f,
-                    cx + r * 0.06f, cy + r * 0.38f,
-                    cx + r * 0.76f, cy + r * 0.24f
-                )
-            }
-            drawPath(
-                path = innerRim,
-                brush = Brush.linearGradient(
-                    colors = listOf(Color(0xFFBDE3FF).copy(alpha = 0.95f), Color.White.copy(alpha = 0.75f)),
-                    start = Offset(cx - r * 0.1f, cy - r * 0.5f),
-                    end = Offset(cx + r * 0.7f, cy + r * 0.3f)
-                ),
-                style = Stroke(width = w * 0.032f, cap = StrokeCap.Round)
-            )
-        }
-
-        // Layer 4: Sparkling 4-point star nestled inside the crescent pocket
-        val sx = cx + r * 0.36f
-        val sy = cy - r * 0.28f
-        val sr = r * 0.30f
-        val star = Path().apply {
-            moveTo(sx, sy - sr)
-            quadraticTo(sx + sr * 0.20f, sy - sr * 0.20f, sx + sr, sy)
-            quadraticTo(sx + sr * 0.20f, sy + sr * 0.20f, sx, sy + sr)
-            quadraticTo(sx - sr * 0.20f, sy + sr * 0.20f, sx - sr, sy)
-            quadraticTo(sx - sr * 0.20f, sy - sr * 0.20f, sx, sy - sr)
-            close()
-        }
-        drawPath(
-            path = star,
-            brush = if (onDarkSky) {
-                SolidColor(Color.White)
-            } else {
-                Brush.linearGradient(
-                    colors = listOf(Color(0xFF4BA6FF), Color(0xFF0E55DC)),
-                    start = Offset(sx - sr, sy - sr),
-                    end = Offset(sx + sr, sy + sr)
-                )
-            }
+        contentAlignment = Alignment.Center
+    ) {
+        androidx.compose.foundation.Image(
+            painter = painterResource(id = R.drawable.moonhost_3d_icon_1798796724553),
+            contentDescription = "MoonHost Logo",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
         )
     }
 }

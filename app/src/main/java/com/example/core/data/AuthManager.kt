@@ -16,6 +16,11 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
+import com.google.firebase.auth.EmailAuthProvider
+import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
+import com.google.firebase.auth.FirebaseAuthInvalidUserException
+import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
+import com.google.firebase.auth.FirebaseAuthUserCollisionException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
@@ -182,6 +187,172 @@ object AuthManager {
                     onComplete()
                 }
             }
+        }
+    }
+
+    fun isGoogleProvider(user: FirebaseUser?): Boolean {
+        return user?.providerData?.any { it.providerId == "google.com" } == true
+    }
+
+    fun hasPasswordProvider(user: FirebaseUser?): Boolean {
+        return user?.providerData?.any { it.providerId == "password" } == true
+    }
+
+    fun isVerifiedUser(user: FirebaseUser?): Boolean {
+        if (user == null) return false
+        return isGoogleProvider(user) || user.isEmailVerified
+    }
+
+    suspend fun signInWithEmail(email: String, password: String): Result<FirebaseUser> {
+        val clean = email.trim()
+        if (!Validators.isValidGmail(clean)) {
+            return Result.failure(IllegalArgumentException("ONLY_GMAIL"))
+        }
+        if (password.isBlank()) {
+            return Result.failure(IllegalArgumentException("EMPTY_PASSWORD"))
+        }
+        return try {
+            val result = Firebase.auth.signInWithEmailAndPassword(clean, password).await()
+            val user = result.user ?: return Result.failure(IllegalStateException("Missing user session"))
+            if (!user.isEmailVerified) {
+                runCatching { user.sendEmailVerification().await() }
+            }
+            Result.success(user)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: FirebaseAuthInvalidUserException) {
+            Result.failure(e)
+        } catch (e: FirebaseAuthInvalidCredentialsException) {
+            Result.failure(e)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun registerWithEmail(email: String, password: String): Result<FirebaseUser> {
+        val clean = email.trim()
+        if (!Validators.isValidGmail(clean)) {
+            return Result.failure(IllegalArgumentException("ONLY_GMAIL"))
+        }
+        if (!Validators.isValidPassword(password)) {
+            return Result.failure(IllegalArgumentException("WEAK_PASSWORD"))
+        }
+        return try {
+            val result = Firebase.auth.createUserWithEmailAndPassword(clean, password).await()
+            val user = result.user ?: return Result.failure(IllegalStateException("Missing user session"))
+            user.sendEmailVerification().await()
+            Result.success(user)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: FirebaseAuthUserCollisionException) {
+            Result.failure(e)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun sendVerificationEmail(user: FirebaseUser): Result<Unit> {
+        return try {
+            user.sendEmailVerification().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun reloadAndCheckVerified(user: FirebaseUser): Result<FirebaseUser> {
+        return try {
+            user.reload().await()
+            val refreshed = Firebase.auth.currentUser
+                ?: return Result.failure(IllegalStateException("Session expired"))
+            if (refreshed.isEmailVerified) {
+                // Force ID token refresh so Firestore security rules immediately see email_verified=true
+                runCatching { refreshed.getIdToken(true).await() }
+            }
+            Result.success(refreshed)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun sendPasswordReset(email: String): Result<Unit> {
+        val clean = email.trim()
+        if (!Validators.isValidGmail(clean)) {
+            return Result.failure(IllegalArgumentException("ONLY_GMAIL"))
+        }
+        return try {
+            Firebase.auth.sendPasswordResetEmail(clean).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Changes password for email/password accounts, or links a new email/password credential
+     * if the user originally signed in with Google only.
+     */
+    suspend fun changeOrLinkPassword(user: FirebaseUser, newPassword: String): Result<Unit> {
+        if (!Validators.isValidPassword(newPassword)) {
+            return Result.failure(IllegalArgumentException("WEAK_PASSWORD"))
+        }
+        return try {
+            if (hasPasswordProvider(user)) {
+                user.updatePassword(newPassword).await()
+            } else {
+                val mail = user.email ?: return Result.failure(IllegalStateException("Missing email"))
+                val credential = EmailAuthProvider.getCredential(mail, newPassword)
+                user.linkWithCredential(credential).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: FirebaseAuthRecentLoginRequiredException) {
+            Result.failure(e)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Sends a Firebase confirmation link to update the account email (works for both Email & Google users).
+     */
+    suspend fun changeLinkedEmail(user: FirebaseUser, newEmail: String): Result<Unit> {
+        val clean = newEmail.trim()
+        if (!Validators.isValidGmail(clean)) {
+            return Result.failure(IllegalArgumentException("ONLY_GMAIL"))
+        }
+        if (clean.equals(user.email, ignoreCase = true)) {
+            return Result.failure(IllegalArgumentException("SAME_EMAIL"))
+        }
+        return try {
+            user.verifyBeforeUpdateEmail(clean).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: FirebaseAuthRecentLoginRequiredException) {
+            Result.failure(e)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteCurrentAccount(user: FirebaseUser): Result<Unit> {
+        return try {
+            user.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: FirebaseAuthRecentLoginRequiredException) {
+            Result.failure(e)
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 

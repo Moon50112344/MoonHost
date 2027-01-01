@@ -52,6 +52,10 @@ data class ServerMetadata(
     val diskQuotaAdvisoryMb: Long = 4096L,
     val cpuThreadsAdvisory: Long = 2L,
     val serverPort: Long = 25565L,
+    val networkMode: String = "LAN_IP",
+    val publicAddress: String = "",
+    val publicPort: Long = 25565L,
+    val externalRelayNote: String = "",
     val ownerDeviceId: String = "",
     val sshHostFingerprint: String? = null,
     val lastKnownStatus: String = "STOPPED",
@@ -65,7 +69,17 @@ data class ServerMetadata(
     val lastVerifiedAt: Timestamp? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    fun effectivePlayerHost(fallbackHost: String?): String {
+        val cleaned = publicAddress.trim()
+        return if (cleaned.isNotEmpty()) cleaned else fallbackHost?.trim().orEmpty().ifEmpty { "127.0.0.1" }
+    }
+
+    fun effectivePlayerPort(): Int {
+        val p = if (publicPort in 1L..65535L) publicPort else serverPort
+        return p.coerceIn(1L, 65535L).toInt()
+    }
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -82,9 +96,27 @@ data class BackupMetadata(
     val minecraftVersion: String? = null,
     val software: String? = null,
     val storageLocation: String = "TERMUX",
+    val driveFileRef: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
+
+enum class ServerNetworkMode(val storageKey: String) {
+    LAN_IP("LAN_IP"),
+    PUBLIC_DEVICE_IP("PUBLIC_DEVICE_IP"),
+    PUBLIC_EXTERNAL_IP("PUBLIC_EXTERNAL_IP"),
+    CUSTOM_DOMAIN("CUSTOM_DOMAIN");
+
+    companion object {
+        fun fromKey(key: String?): ServerNetworkMode =
+            entries.firstOrNull { it.storageKey == key } ?: LAN_IP
+    }
+}
+
+enum class BackupDestination(val storageLocation: String) {
+    DEVICE("TERMUX"),
+    GOOGLE_DRIVE("GOOGLE_DRIVE")
+}
 
 enum class ServerStatus { STOPPED, RUNNING, STARTING, STOPPING, CRASHED, UNKNOWN }
 enum class BackupScheduleType(val label: String, val intervalSeconds: Long) {

@@ -33,9 +33,25 @@ data class ResolvedAddonFile(
     val compatibilityWarning: String? = null
 )
 
+data class ModrinthSearchItem(
+    val slug: String,
+    val title: String,
+    val description: String,
+    val author: String,
+    val downloads: Long,
+    val iconUrl: String?,
+    val projectType: String,
+    val categories: List<String>
+)
+
 sealed interface AddonResolveResult {
     data class Success(val files: List<ResolvedAddonFile>) : AddonResolveResult
     data class Error(val code: String, val title: String, val message: String, val suggestion: String) : AddonResolveResult
+}
+
+sealed interface ModrinthSearchResult {
+    data class Success(val items: List<ModrinthSearchItem>) : ModrinthSearchResult
+    data class Error(val message: String) : ModrinthSearchResult
 }
 
 /**
@@ -68,6 +84,120 @@ object ModPluginResolver {
         val match = regex.matchEntire(url.trim()) ?: return url.trim()
         val (owner, repo, rest) = match.destructured
         return "https://raw.githubusercontent.com/$owner/$repo/$rest"
+    }
+
+    /**
+     * Builds Modrinth v2 facets JSON array for Plugins or Mods tailored to the server software and MC version.
+     */
+    fun buildModrinthFacets(
+        targetSoftware: String,
+        targetMcVersion: String,
+        isPluginTab: Boolean,
+        includeMcVersion: Boolean
+    ): String {
+        val groups = mutableListOf<String>()
+        val sw = targetSoftware.trim().uppercase()
+        if (isPluginTab) {
+            groups += """["categories:paper","categories:spigot","categories:bukkit","categories:purpur","categories:folia"]"""
+            groups += """["project_type:plugin"]"""
+        } else {
+            val loaderGroup = when {
+                sw.contains("FORGE") && !sw.contains("NEO") -> """["categories:forge","categories:neoforge"]"""
+                sw.contains("NEO") -> """["categories:neoforge","categories:forge"]"""
+                else -> """["categories:fabric","categories:quilt"]"""
+            }
+            groups += loaderGroup
+            groups += """["project_type:mod"]"""
+        }
+        if (includeMcVersion && targetMcVersion.isNotBlank() && !targetMcVersion.equals("latest", true)) {
+            val escapedVer = targetMcVersion.replace("\"", "")
+            groups += """["versions:$escapedVer"]"""
+        }
+        return "[${groups.joinToString(",")}]"
+    }
+
+    /**
+     * Searches real trending/popular Modrinth v2 plugins or mods.
+     * When [query] is blank, results are ordered by download count so popular items appear immediately.
+     */
+    suspend fun searchModrinth(
+        query: String,
+        targetSoftware: String,
+        targetMcVersion: String,
+        isPluginTab: Boolean,
+        limit: Int = 20
+    ): ModrinthSearchResult = withContext(Dispatchers.IO) {
+        val cleanQ = query.trim()
+        val sortIndex = if (cleanQ.isBlank()) "downloads" else "relevance"
+        val encodedQ = java.net.URLEncoder.encode(cleanQ, "UTF-8")
+
+        fun runQuery(includeVersion: Boolean): List<ModrinthSearchItem> {
+            val facets = buildModrinthFacets(targetSoftware, targetMcVersion, isPluginTab, includeVersion)
+            val encodedFacets = java.net.URLEncoder.encode(facets, "UTF-8")
+            val endpoint = "https://api.modrinth.com/v2/search?query=$encodedQ&facets=$encodedFacets&index=$sortIndex&limit=${limit.coerceIn(1, 30)}"
+            val req = Request.Builder().url(endpoint).get().build()
+            val body = httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                String(
+                    SecureUrlValidator.limitedInputStream(resp.body?.byteStream() ?: error("Empty"), 5L * 1024L * 1024L).readBytes(),
+                    Charsets.UTF_8
+                )
+            }
+            val hits = json.parseToJsonElement(body).jsonObject["hits"]?.jsonArray.orEmpty()
+            return hits.mapNotNull { el ->
+                val obj = el.jsonObject
+                val slug = obj["slug"]?.jsonPrimitive?.content ?: return@mapNotNull null
+                val title = obj["title"]?.jsonPrimitive?.content ?: slug
+                ModrinthSearchItem(
+                    slug = slug,
+                    title = title,
+                    description = obj["description"]?.jsonPrimitive?.content.orEmpty(),
+                    author = obj["author"]?.jsonPrimitive?.content.orEmpty(),
+                    downloads = obj["downloads"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L,
+                    iconUrl = obj["icon_url"]?.jsonPrimitive?.content?.takeIf { it.startsWith("https://") },
+                    projectType = obj["project_type"]?.jsonPrimitive?.content ?: if (isPluginTab) "plugin" else "mod",
+                    categories = obj["categories"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty()
+                )
+            }
+        }
+
+        return@withContext try {
+            val withVer = runQuery(includeVersion = targetMcVersion.isNotBlank())
+            val finalList = if (withVer.isEmpty() && targetMcVersion.isNotBlank()) runQuery(includeVersion = false) else withVer
+            ModrinthSearchResult.Success(finalList)
+        } catch (e: Exception) {
+            ModrinthSearchResult.Error(e.message ?: "Failed to query Modrinth catalog.")
+        }
+    }
+
+    /**
+     * Picks the best downloadable JAR release for a Modrinth project slug matching the server software & MC version.
+     */
+    suspend fun resolveModrinthBestVersion(
+        slug: String,
+        targetSoftware: String,
+        targetMcVersion: String,
+        isPluginTab: Boolean
+    ): Result<ResolvedAddonFile> = withContext(Dispatchers.IO) {
+        val res = resolveModrinth("https://modrinth.com/${if (isPluginTab) "plugin" else "mod"}/$slug", targetSoftware, targetMcVersion)
+        when (res) {
+            is AddonResolveResult.Success -> {
+                val sw = targetSoftware.trim().lowercase()
+                val preferred = res.files.firstOrNull { file ->
+                    val matchesMc = targetMcVersion.isBlank() || file.supportedMcVersions.contains(targetMcVersion)
+                    val ecoMatches = if (isPluginTab) {
+                        file.ecosystem == AddonEcosystem.BUKKIT_PLUGIN
+                    } else if (sw.contains("forge")) {
+                        file.ecosystem == AddonEcosystem.MOD_FORGE_NEOFORGE
+                    } else {
+                        file.ecosystem == AddonEcosystem.MOD_FABRIC_QUILT
+                    }
+                    matchesMc && ecoMatches
+                } ?: res.files.firstOrNull { it.compatibilityWarning == null } ?: res.files.first()
+                Result.success(preferred)
+            }
+            is AddonResolveResult.Error -> Result.failure(IllegalStateException(res.message))
+        }
     }
 
     suspend fun resolve(rawUrl: String, targetSoftware: String, targetMcVersion: String): AddonResolveResult = withContext(Dispatchers.IO) {

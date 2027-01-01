@@ -103,6 +103,7 @@ data class PinnedHostKey(
 
 data class LocalAppPreferences(
     val introSeen: Boolean = false,
+    val guideCompleted: Boolean = false,
     val languageCode: String = "en",
     val themeMode: String = "LIGHT",
     val deviceId: String = "",
@@ -112,11 +113,15 @@ data class LocalAppPreferences(
     val rememberedEmail: String = "",
     val rememberMe: Boolean = false,
     val localAvatarUri: String = "",
-    val connections: List<TermuxConnectionProfile> = emptyList()
+    val connections: List<TermuxConnectionProfile> = emptyList(),
+    val serverMapUrls: Map<String, String> = emptyMap(),
+    val serverCnameTargets: Map<String, String> = emptyMap(),
+    val consoleCommandHistory: List<String> = emptyList()
 )
 
 class LocalPreferencesStore(private val context: Context) {
     private val keyIntroSeen = booleanPreferencesKey("intro_seen")
+    private val keyGuideCompleted = booleanPreferencesKey("guide_completed")
     private val keyLanguage = stringPreferencesKey("language_code")
     private val keyTheme = stringPreferencesKey("theme_mode")
     private val keyDeviceId = stringPreferencesKey("device_id")
@@ -128,12 +133,16 @@ class LocalPreferencesStore(private val context: Context) {
     private val keyRememberedEmail = stringPreferencesKey("remembered_email")
     private val keyRememberMe = booleanPreferencesKey("remember_me")
     private val keyLocalAvatarUri = stringPreferencesKey("local_avatar_uri")
+    private val keyServerMapUrls = stringPreferencesKey("server_map_urls_json")
+    private val keyServerCnameTargets = stringPreferencesKey("server_cname_targets_json")
+    private val keyConsoleHistory = stringPreferencesKey("console_command_history_json")
 
     val preferencesFlow: Flow<LocalAppPreferences> = context.moonHostDataStore.data.map { prefs ->
         val rawConns = prefs[keyConnectionsJson].orEmpty()
         val parsedConns = parseConnections(rawConns)
         LocalAppPreferences(
             introSeen = prefs[keyIntroSeen] ?: false,
+            guideCompleted = prefs[keyGuideCompleted] ?: false,
             languageCode = prefs[keyLanguage] ?: "en",
             themeMode = prefs[keyTheme] ?: "LIGHT",
             deviceId = prefs[keyDeviceId].orEmpty(),
@@ -143,7 +152,10 @@ class LocalPreferencesStore(private val context: Context) {
             rememberedEmail = prefs[keyRememberedEmail].orEmpty(),
             rememberMe = prefs[keyRememberMe] ?: false,
             localAvatarUri = prefs[keyLocalAvatarUri].orEmpty(),
-            connections = parsedConns
+            connections = parsedConns,
+            serverMapUrls = parseStringMap(prefs[keyServerMapUrls].orEmpty()),
+            serverCnameTargets = parseStringMap(prefs[keyServerCnameTargets].orEmpty()),
+            consoleCommandHistory = parseStringList(prefs[keyConsoleHistory].orEmpty())
         )
     }
 
@@ -187,6 +199,49 @@ class LocalPreferencesStore(private val context: Context) {
 
     suspend fun setLocalAvatarUri(uri: String) {
         context.moonHostDataStore.edit { it[keyLocalAvatarUri] = uri }
+    }
+
+    suspend fun setGuideCompleted(completed: Boolean) {
+        context.moonHostDataStore.edit { it[keyGuideCompleted] = completed }
+    }
+
+    suspend fun setServerMapUrl(serverId: String, url: String) {
+        context.moonHostDataStore.edit { prefs ->
+            val map = parseStringMap(prefs[keyServerMapUrls].orEmpty()).toMutableMap()
+            val cleaned = url.trim()
+            if (cleaned.isEmpty()) map.remove(serverId) else map[serverId] = cleaned
+            val obj = JSONObject()
+            map.forEach { (k, v) -> obj.put(k, v) }
+            prefs[keyServerMapUrls] = obj.toString()
+        }
+    }
+
+    suspend fun setServerCnameTarget(serverId: String, target: String) {
+        context.moonHostDataStore.edit { prefs ->
+            val map = parseStringMap(prefs[keyServerCnameTargets].orEmpty()).toMutableMap()
+            val cleaned = target.trim()
+            if (cleaned.isEmpty()) map.remove(serverId) else map[serverId] = cleaned
+            val obj = JSONObject()
+            map.forEach { (k, v) -> obj.put(k, v) }
+            prefs[keyServerCnameTargets] = obj.toString()
+        }
+    }
+
+    suspend fun addConsoleCommandHistory(command: String, maxItems: Int = 25) {
+        val cleaned = command.trim()
+        if (cleaned.isEmpty()) return
+        context.moonHostDataStore.edit { prefs ->
+            val current = parseStringList(prefs[keyConsoleHistory].orEmpty()).toMutableList()
+            current.removeAll { it == cleaned }
+            current.add(0, cleaned)
+            val arr = JSONArray()
+            current.take(maxItems).forEach { arr.put(it) }
+            prefs[keyConsoleHistory] = arr.toString()
+        }
+    }
+
+    suspend fun clearConsoleCommandHistory() {
+        context.moonHostDataStore.edit { it[keyConsoleHistory] = "[]" }
     }
 
     suspend fun upsertConnection(profile: TermuxConnectionProfile, makeActive: Boolean = true) {
@@ -291,6 +346,30 @@ class LocalPreferencesStore(private val context: Context) {
             }
         } catch (_: Exception) {
             emptyMap()
+        }
+    }
+
+    private fun parseStringMap(raw: String): Map<String, String> {
+        if (raw.isBlank()) return emptyMap()
+        return try {
+            val obj = JSONObject(raw)
+            buildMap {
+                obj.keys().forEach { k ->
+                    put(k, obj.optString(k, ""))
+                }
+            }
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    private fun parseStringList(raw: String): List<String> {
+        if (raw.isBlank()) return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
+        } catch (_: Exception) {
+            emptyList()
         }
     }
 }

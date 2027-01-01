@@ -71,7 +71,10 @@ fun DashboardScreen(
     val lunar = LocalLunarColors.current
     val greetingName = state.profile?.displayName?.ifBlank { "Explorer" } ?: "Explorer"
     val sshConnected = state.sshStatus is SshConnectionStatus.Connected
-    val hostForReachability = state.activeConnection?.host ?: "127.0.0.1"
+    val primaryServer = state.servers.firstOrNull()
+    val hostForReachability = primaryServer?.effectivePlayerHost(state.activeConnection?.host)
+        ?: state.activeConnection?.host ?: "127.0.0.1"
+    val portForReachability = primaryServer?.effectivePlayerPort() ?: 25565
     val netClass = NetworkClassifier.classifyHost(hostForReachability)
 
     LazyColumn(
@@ -244,7 +247,7 @@ fun DashboardScreen(
                 )
                 FrostedPillButton(
                     text = tr("ping_mc_server"),
-                    onClick = { onProbeMinecraft(hostForReachability, state.servers.firstOrNull()?.serverPort?.toInt() ?: 25565) },
+                    onClick = { onProbeMinecraft(hostForReachability, portForReachability) },
                     testTag = "dashboard_probe_slp_button"
                 )
             }
@@ -329,6 +332,13 @@ fun DashboardScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                                if (srv.publicAddress.isNotBlank()) {
+                                    Text(
+                                        "${srv.publicAddress}:${srv.effectivePlayerPort()}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
                             }
                         }
                         StatusPill(

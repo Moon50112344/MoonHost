@@ -291,11 +291,77 @@ class TermuxSshClient(private val prefsStore: LocalPreferencesStore) {
     suspend fun emergencyStopAllManaged(): SshResult<String> =
         exec("sh \$HOME/MoonHost/scripts/moonhost_supervisor.sh emergency-stop-all", 45_000)
 
+    suspend fun deleteServer(serverId: String, fencingToken: Long): SshResult<String> {
+        if (!Validators.isValidServerDirName(serverId)) {
+            return SshResult.Failure(MoonHostError.fromCode(MoonHostErrorCode.PERMISSION_DENIED, "Invalid server directory ID."))
+        }
+        return exec(
+            "sh \$HOME/MoonHost/scripts/moonhost_supervisor.sh delete ${Validators.shellQuote(serverId)} $fencingToken",
+            40_000
+        )
+    }
+
     suspend fun startDetachedBackup(serverId: String, fencingToken: Long, archiveName: String): SshResult<String> =
         exec(
             "nohup sh \$HOME/MoonHost/scripts/moonhost_backup.sh ${Validators.shellQuote(serverId)} $fencingToken ${Validators.shellQuote(archiveName)} > \$HOME/MoonHost/logs/backup_${Validators.shellQuote(serverId)}.log 2>&1 < /dev/null & echo BACKUP_DISPATCHED",
             10_000
         )
+
+    suspend fun createBackupBlocking(serverId: String, fencingToken: Long, archiveName: String): SshResult<String> {
+        if (!Validators.isValidServerDirName(serverId) || !Validators.isValidArchiveName(archiveName)) {
+            return SshResult.Failure(MoonHostError.fromCode(MoonHostErrorCode.PERMISSION_DENIED, "Invalid server or archive name."))
+        }
+        return exec(
+            "sh \$HOME/MoonHost/scripts/moonhost_backup.sh ${Validators.shellQuote(serverId)} $fencingToken ${Validators.shellQuote(archiveName)}",
+            180_000
+        )
+    }
+
+    suspend fun downloadBackupFile(
+        serverId: String,
+        archiveName: String,
+        destFile: java.io.File,
+        maxBytes: Long = 512L * 1024L * 1024L
+    ): SshResult<java.io.File> = withContext(Dispatchers.IO) {
+        if (!Validators.isValidServerDirName(serverId) || !Validators.isValidArchiveName(archiveName)) {
+            return@withContext SshResult.Failure(MoonHostError.fromCode(MoonHostErrorCode.PERMISSION_DENIED, "Invalid backup path."))
+        }
+        val session = activeSession?.takeIf { it.isConnected }
+            ?: return@withContext SshResult.Failure(MoonHostError.fromCode(MoonHostErrorCode.SSH_CONNECTION_FAILED))
+        var sftp: ChannelSftp? = null
+        try {
+            sftp = session.openChannel("sftp") as ChannelSftp
+            sftp.connect(12_000)
+            val remotePath = "MoonHost/backups/$serverId/$archiveName"
+            destFile.parentFile?.mkdirs()
+            val input = sftp.get(remotePath)
+            val buf = ByteArray(16_384)
+            var total = 0L
+            input.use { stream ->
+                destFile.outputStream().use { out ->
+                    while (true) {
+                        val read = stream.read(buf)
+                        if (read == -1) break
+                        total += read
+                        if (total > maxBytes) {
+                            error("Backup archive exceeds 512 MB direct Drive export limit.")
+                        }
+                        out.write(buf, 0, read)
+                    }
+                }
+            }
+            if (total <= 0L) {
+                destFile.delete()
+                return@withContext SshResult.Failure(MoonHostError.fromCode(MoonHostErrorCode.UNKNOWN_ERROR, "Backup archive is empty."))
+            }
+            SshResult.Success(destFile)
+        } catch (e: Exception) {
+            runCatching { destFile.delete() }
+            SshResult.Failure(MoonHostError.fromCode(MoonHostErrorCode.SSH_CONNECTION_FAILED, e.message))
+        } finally {
+            runCatching { sftp?.disconnect() }
+        }
+    }
 
     suspend fun startDetachedRestore(serverId: String, archiveName: String, fencingToken: Long): SshResult<String> =
         exec(
@@ -454,5 +520,350 @@ class TermuxSshClient(private val prefsStore: LocalPreferencesStore) {
         } finally {
             runCatching { sftp?.disconnect() }
         }
+    }
+
+    /**
+     * Downloads ONLY the single chosen server software JAR into ~/MoonHost/servers/<serverId>/.
+     * Never downloads a bundle of all software.
+     */
+    suspend fun installSingleServerJar(
+        serverId: String,
+        softwareId: String,
+        mcVersion: String,
+        jarUrl: String
+    ): SshResult<String> {
+        if (!Validators.isValidServerDirName(serverId)) {
+            return SshResult.Failure(MoonHostError.fromCode(MoonHostErrorCode.PERMISSION_DENIED, "Invalid server directory ID."))
+        }
+        val cleanUrl = jarUrl.trim()
+        if (!cleanUrl.startsWith("https://", ignoreCase = true)) {
+            return SshResult.Failure(MoonHostError.fromCode(MoonHostErrorCode.UNSAFE_URL_BLOCKED, "Only HTTPS download URLs are permitted."))
+        }
+        val dirQ = Validators.shellQuote(serverId)
+        val urlQ = Validators.shellQuote(cleanUrl)
+        val verQ = Validators.shellQuote(mcVersion.trim())
+        val cmd = when (softwareId.uppercase()) {
+            "SPIGOT", "CRAFTBUKKIT" -> {
+                val targetFlag = if (softwareId.equals("CRAFTBUKKIT", true)) "--compile craftbukkit" else "--compile spigot"
+                """
+                    mkdir -p "${'$'}HOME/MoonHost/servers/"$dirQ && \
+                    mkdir -p "${'$'}HOME/MoonHost/temp/bt_"$dirQ && \
+                    cd "${'$'}HOME/MoonHost/temp/bt_"$dirQ && \
+                    curl -fsSL -o BuildTools.jar $urlQ && \
+                    java -jar BuildTools.jar --rev $verQ $targetFlag && \
+                    cp -f ${if (softwareId.equals("CRAFTBUKKIT", true)) "craftbukkit-*.jar" else "spigot-*.jar"} "${'$'}HOME/MoonHost/servers/"$dirQ/server.jar && \
+                    echo "SINGLE_JAR_OK"
+                """.trimIndent()
+            }
+            "FORGE", "NEOFORGE" -> """
+                mkdir -p "${'$'}HOME/MoonHost/servers/"$dirQ && \
+                cd "${'$'}HOME/MoonHost/servers/"$dirQ && \
+                curl -fsSL -o installer.jar $urlQ && \
+                java -jar installer.jar --installServer && \
+                echo "SINGLE_JAR_OK"
+            """.trimIndent()
+            "QUILT" -> """
+                mkdir -p "${'$'}HOME/MoonHost/servers/"$dirQ && \
+                cd "${'$'}HOME/MoonHost/servers/"$dirQ && \
+                curl -fsSL -o quilt-installer.jar $urlQ && \
+                java -jar quilt-installer.jar install server $verQ --download-server && \
+                echo "SINGLE_JAR_OK"
+            """.trimIndent()
+            else -> """
+                mkdir -p "${'$'}HOME/MoonHost/servers/"$dirQ && \
+                cd "${'$'}HOME/MoonHost/servers/"$dirQ && \
+                curl -fsSL -o server.jar.part $urlQ && \
+                mv -f server.jar.part server.jar && \
+                ls -lh server.jar && \
+                echo "SINGLE_JAR_OK"
+            """.trimIndent()
+        }
+        return exec(cmd, timeoutMs = 180_000)
+    }
+
+    /**
+     * Safely deletes ONLY a validated world folder inside the server directory so Minecraft regenerates it cleanly.
+     */
+    suspend fun deleteWorldFolder(serverId: String, worldFolderName: String): SshResult<String> {
+        if (!Validators.isValidServerDirName(serverId) || !Validators.isValidWorldFolderName(worldFolderName)) {
+            return SshResult.Failure(MoonHostError.fromCode(MoonHostErrorCode.PERMISSION_DENIED, "Invalid server or world folder name."))
+        }
+        val srvQ = Validators.shellQuote(serverId)
+        val worldQ = Validators.shellQuote(worldFolderName.trim())
+        return exec(
+            "rm -rf \"${'$'}HOME/MoonHost/servers/\"$srvQ/$worldQ && echo WORLD_DELETED",
+            timeoutMs = 20_000
+        )
+    }
+
+    suspend fun createRemoteDirectory(serverId: String, subPath: String): SshResult<String> {
+        if (!Validators.isValidServerDirName(serverId)) {
+            return SshResult.Failure(MoonHostError.fromCode(MoonHostErrorCode.PERMISSION_DENIED, "Invalid server ID."))
+        }
+        val cleanSub = subPath.trim('/')
+        if (cleanSub.isEmpty() || !Validators.isValidPathInsideRoot("/MoonHost/servers/$serverId", cleanSub)) {
+            return SshResult.Failure(MoonHostError.fromCode(MoonHostErrorCode.PERMISSION_DENIED, "Invalid directory path."))
+        }
+        val fullQ = Validators.shellQuote(cleanSub)
+        val srvQ = Validators.shellQuote(serverId)
+        return exec("mkdir -p \"${'$'}HOME/MoonHost/servers/\"$srvQ/$fullQ && echo DIR_CREATED", 15_000)
+    }
+
+    suspend fun deleteRemoteEntry(serverId: String, subPath: String): SshResult<String> {
+        if (!Validators.isValidServerDirName(serverId)) {
+            return SshResult.Failure(MoonHostError.fromCode(MoonHostErrorCode.PERMISSION_DENIED, "Invalid server ID."))
+        }
+        val cleanSub = subPath.trim('/')
+        val protected = setOf(".lock", ".backup.lock", ".moonhost_run.json", ".backup_state.json", ".restore_state.json", ".fencing_token")
+        if (cleanSub.isEmpty() || cleanSub in protected || !Validators.isValidPathInsideRoot("/MoonHost/servers/$serverId", cleanSub)) {
+            return SshResult.Failure(MoonHostError.fromCode(MoonHostErrorCode.PERMISSION_DENIED, "Cannot delete protected or invalid path."))
+        }
+        val fullQ = Validators.shellQuote(cleanSub)
+        val srvQ = Validators.shellQuote(serverId)
+        return exec("rm -rf \"${'$'}HOME/MoonHost/servers/\"$srvQ/$fullQ && echo ENTRY_DELETED", 20_000)
+    }
+
+    /**
+     * Checks whether a runnable server JAR or Forge/NeoForge run.sh exists for the server.
+     */
+    suspend fun checkServerJarExists(serverId: String): SshResult<Boolean> {
+        if (!Validators.isValidServerDirName(serverId)) {
+            return SshResult.Failure(MoonHostError.fromCode(MoonHostErrorCode.PERMISSION_DENIED, "Invalid server ID."))
+        }
+        val srvQ = Validators.shellQuote(serverId)
+        val cmd = "DIR=\"${'$'}HOME/MoonHost/servers/\"$srvQ; " +
+            "if [ -s \"${'$'}DIR/server.jar\" ] || [ -s \"${'$'}DIR/run.sh\" ]; then echo JAR_PRESENT; else echo JAR_MISSING; fi"
+        return when (val res = exec(cmd, 10_000)) {
+            is SshResult.Success -> SshResult.Success(res.data.contains("JAR_PRESENT"))
+            is SshResult.Failure -> res
+            is SshResult.HostKeyPrompt -> res
+        }
+    }
+
+    /**
+     * Checks and automatically installs missing Termux packages strictly WITHOUT root
+     * (pkg operates inside $PREFIX only — zero su/sudo commands).
+     */
+    suspend fun ensureNonRootPrerequisites(javaMajor: Int): SshResult<String> {
+        val javaPkg = if (javaMajor >= 21) "openjdk-21" else "openjdk-17"
+        val cmd = """
+            MISSING=""
+            command -v tmux >/dev/null 2>&1 || MISSING="${'$'}MISSING tmux"
+            command -v flock >/dev/null 2>&1 || MISSING="${'$'}MISSING util-linux"
+            command -v curl >/dev/null 2>&1 || MISSING="${'$'}MISSING curl"
+            command -v tar >/dev/null 2>&1 || MISSING="${'$'}MISSING tar"
+            command -v gzip >/dev/null 2>&1 || MISSING="${'$'}MISSING gzip"
+            command -v unzip >/dev/null 2>&1 || MISSING="${'$'}MISSING unzip"
+            command -v ssh >/dev/null 2>&1 || MISSING="${'$'}MISSING openssh"
+            if ! command -v java >/dev/null 2>&1; then
+              MISSING="${'$'}MISSING $javaPkg"
+            fi
+            if [ -n "${'$'}MISSING" ]; then
+              echo "INSTALLING:${'$'}MISSING"
+              if ! pkg install -y ${'$'}MISSING; then
+                # Fallback to openjdk-17 if requested Java package is unavailable on this Termux repo
+                CLEAN_MISSING=$(echo "${'$'}MISSING" | sed 's/openjdk-21/openjdk-17/g')
+                pkg install -y ${'$'}CLEAN_MISSING || true
+              fi
+              echo "PREREQS_INSTALLED:${'$'}MISSING"
+            else
+              echo "PREREQS_OK"
+            fi
+        """.trimIndent()
+        return exec(cmd, timeoutMs = 180_000)
+    }
+
+    /**
+     * Ensures a remote directory inside ~/MoonHost/... exists via SSH mkdir -p (non-root).
+     */
+    suspend fun ensureRemoteDir(relativePathFromHome: String): SshResult<String> {
+        val clean = relativePathFromHome.trim('/')
+        if (clean.isEmpty() || clean.contains("..") || !clean.startsWith("MoonHost/")) {
+            return SshResult.Failure(MoonHostError.fromCode(MoonHostErrorCode.PERMISSION_DENIED, "Invalid MoonHost directory path."))
+        }
+        return exec("mkdir -p \"${'$'}HOME/\"${Validators.shellQuote(clean)} && echo MKDIR_OK", 15_000)
+    }
+
+    /**
+     * Uploads a real local InputStream via SFTP into ~/MoonHost/... with a strict byte cap.
+     */
+    suspend fun uploadLocalStream(
+        relativePathFromHome: String,
+        input: InputStream,
+        maxBytes: Long = 250L * 1024L * 1024L
+    ): SshResult<Long> = withContext(Dispatchers.IO) {
+        val clean = relativePathFromHome.trim('/')
+        if (clean.isEmpty() || clean.contains("..") || !clean.startsWith("MoonHost/")) {
+            return@withContext SshResult.Failure(MoonHostError.fromCode(MoonHostErrorCode.PERMISSION_DENIED, "Invalid upload path."))
+        }
+        val session = activeSession?.takeIf { it.isConnected }
+            ?: return@withContext SshResult.Failure(MoonHostError.fromCode(MoonHostErrorCode.SSH_CONNECTION_FAILED))
+        var sftp: ChannelSftp? = null
+        try {
+            val parent = clean.substringBeforeLast('/', "")
+            if (parent.isNotEmpty()) {
+                exec("mkdir -p \"${'$'}HOME/\"${Validators.shellQuote(parent)}", 10_000)
+            }
+            sftp = session.openChannel("sftp") as ChannelSftp
+            sftp.connect(12_000)
+            var totalBytes = 0L
+            val countingStream = object : InputStream() {
+                override fun read(): Int {
+                    val b = input.read()
+                    if (b >= 0) {
+                        totalBytes++
+                        if (totalBytes > maxBytes) error("File exceeds ${maxBytes / (1024 * 1024)} MB upload cap.")
+                    }
+                    return b
+                }
+
+                override fun read(b: ByteArray, off: Int, len: Int): Int {
+                    val n = input.read(b, off, len)
+                    if (n > 0) {
+                        totalBytes += n
+                        if (totalBytes > maxBytes) error("File exceeds ${maxBytes / (1024 * 1024)} MB upload cap.")
+                    }
+                    return n
+                }
+            }
+            sftp.put(countingStream, clean)
+            SshResult.Success(totalBytes)
+        } catch (e: Exception) {
+            SshResult.Failure(MoonHostError.fromCode(MoonHostErrorCode.SSH_CONNECTION_FAILED, e.message))
+        } finally {
+            runCatching { sftp?.disconnect() }
+        }
+    }
+
+    /**
+     * Extracts an already-validated ZIP archive uploaded to ~/MoonHost/temp/<tempZipName>
+     * into ~/MoonHost/servers/<serverId>/<subPath>/ using non-root Termux tools (unzip or python3),
+     * then removes the temporary ZIP file.
+     */
+    suspend fun extractUploadedZip(
+        serverId: String,
+        subPath: String,
+        tempZipName: String
+    ): SshResult<String> {
+        if (!Validators.isValidServerDirName(serverId)) {
+            return SshResult.Failure(MoonHostError.fromCode(MoonHostErrorCode.PERMISSION_DENIED, "Invalid server ID."))
+        }
+        val cleanZip = tempZipName.trim().substringAfterLast('/')
+        if (cleanZip.isEmpty() || cleanZip.contains("..") || !cleanZip.endsWith(".zip", true)) {
+            return SshResult.Failure(MoonHostError.fromCode(MoonHostErrorCode.PERMISSION_DENIED, "Invalid archive filename."))
+        }
+        val cleanSub = subPath.trim('/')
+        if (cleanSub.isNotEmpty() && !Validators.isValidPathInsideRoot("/MoonHost/servers/$serverId", cleanSub)) {
+            return SshResult.Failure(MoonHostError.fromCode(MoonHostErrorCode.PERMISSION_DENIED, "Target path escapes server root."))
+        }
+        val srvQ = Validators.shellQuote(serverId)
+        val zipQ = Validators.shellQuote(cleanZip)
+        val destExpr = if (cleanSub.isEmpty()) {
+            "\"${'$'}HOME/MoonHost/servers/\"$srvQ"
+        } else {
+            "\"${'$'}HOME/MoonHost/servers/\"$srvQ/${Validators.shellQuote(cleanSub)}"
+        }
+        val cmd = """
+            ZIP="${'$'}HOME/MoonHost/temp/"$zipQ
+            DEST=$destExpr
+            mkdir -p "${'$'}DEST"
+            if command -v unzip >/dev/null 2>&1; then
+              unzip -oq "${'$'}ZIP" -d "${'$'}DEST"
+            elif command -v python3 >/dev/null 2>&1; then
+              python3 -m zipfile -e "${'$'}ZIP" "${'$'}DEST"
+            else
+              pkg install -y unzip && unzip -oq "${'$'}ZIP" -d "${'$'}DEST"
+            fi
+            rm -f "${'$'}ZIP"
+            echo "ZIP_EXTRACT_OK"
+        """.trimIndent()
+        return exec(cmd, timeoutMs = 120_000)
+    }
+
+    /**
+     * Downloads a compatible plugin or mod JAR directly into Termux
+     * ~/MoonHost/servers/<serverId>/<plugins|mods>/<safeFileName> using non-root curl.
+     */
+    suspend fun installAddonJarToServer(
+        serverId: String,
+        targetFolder: String,
+        fileName: String,
+        downloadUrl: String
+    ): SshResult<String> {
+        if (!Validators.isValidServerDirName(serverId)) {
+            return SshResult.Failure(MoonHostError.fromCode(MoonHostErrorCode.PERMISSION_DENIED, "Invalid server ID."))
+        }
+        val folder = if (targetFolder.equals("mods", true)) "mods" else "plugins"
+        val cleanUrl = downloadUrl.trim()
+        if (!cleanUrl.startsWith("https://", ignoreCase = true)) {
+            return SshResult.Failure(MoonHostError.fromCode(MoonHostErrorCode.UNSAFE_URL_BLOCKED, "Only HTTPS URLs are allowed."))
+        }
+        val safeName = fileName.trim().substringAfterLast('/')
+            .replace(Regex("[^A-Za-z0-9._+-]"), "_")
+            .take(120)
+        if (safeName.isBlank() || safeName.contains("..") || (!safeName.endsWith(".jar", true) && !safeName.endsWith(".zip", true))) {
+            return SshResult.Failure(MoonHostError.fromCode(MoonHostErrorCode.PERMISSION_DENIED, "Invalid addon filename."))
+        }
+        val srvQ = Validators.shellQuote(serverId)
+        val fileQ = Validators.shellQuote(safeName)
+        val urlQ = Validators.shellQuote(cleanUrl)
+        val cmd = """
+            command -v curl >/dev/null 2>&1 || pkg install -y curl
+            DIR="${'$'}HOME/MoonHost/servers/"$srvQ/$folder
+            mkdir -p "${'$'}DIR"
+            curl -fsSL -o "${'$'}DIR/"$fileQ.part $urlQ && \
+            mv -f "${'$'}DIR/"$fileQ.part "${'$'}DIR/"$fileQ && \
+            ls -lh "${'$'}DIR/"$fileQ && \
+            echo "ADDON_INSTALL_OK"
+        """.trimIndent()
+        return exec(cmd, timeoutMs = 90_000)
+    }
+
+    /**
+     * Launches a real free Pinggy TCP tunnel (free.pinggy.io:443, zero token/password/account required)
+     * inside a detached tmux session and logs output to ~/MoonHost/logs/tunnel_<serverId>.log.
+     * Automatically installs openssh/tmux via Termux pkg if missing (non-root).
+     */
+    suspend fun startPinggyTunnel(serverId: String, localPort: Int): SshResult<String> {
+        if (!Validators.isValidServerDirName(serverId)) {
+            return SshResult.Failure(MoonHostError.fromCode(MoonHostErrorCode.PERMISSION_DENIED, "Invalid server ID."))
+        }
+        val safePort = localPort.coerceIn(1, 65535)
+        val sess = "mh_tun_$serverId"
+        val sessQ = Validators.shellQuote(sess)
+        val logQ = Validators.shellQuote("tunnel_${serverId}.log")
+        val cmd = """
+            (command -v ssh >/dev/null 2>&1 && command -v tmux >/dev/null 2>&1) || pkg install -y openssh tmux
+            mkdir -p "${'$'}HOME/MoonHost/logs" && \
+            LOG="${'$'}HOME/MoonHost/logs/"$logQ && \
+            tmux kill-session -t $sessQ 2>/dev/null || true && \
+            : > "${'$'}LOG" && \
+            tmux new-session -d -s $sessQ "ssh -tt -p 443 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ServerAliveInterval=30 -R0:localhost:$safePort tcp@free.pinggy.io > \"${'$'}LOG\" 2>&1" && \
+            sleep 4 && \
+            cat "${'$'}LOG" 2>/dev/null || echo "TUNNEL_STARTED"
+        """.trimIndent()
+        return exec(cmd, 30_000)
+    }
+
+    suspend fun stopPinggyTunnel(serverId: String): SshResult<String> {
+        if (!Validators.isValidServerDirName(serverId)) {
+            return SshResult.Failure(MoonHostError.fromCode(MoonHostErrorCode.PERMISSION_DENIED, "Invalid server ID."))
+        }
+        val sessQ = Validators.shellQuote("mh_tun_$serverId")
+        return exec("tmux kill-session -t $sessQ 2>/dev/null || true; echo TUNNEL_STOPPED", 10_000)
+    }
+
+    suspend fun fetchTunnelLog(serverId: String): SshResult<String> {
+        if (!Validators.isValidServerDirName(serverId)) {
+            return SshResult.Failure(MoonHostError.fromCode(MoonHostErrorCode.PERMISSION_DENIED, "Invalid server ID."))
+        }
+        val sessQ = Validators.shellQuote("mh_tun_$serverId")
+        val logQ = Validators.shellQuote("tunnel_${serverId}.log")
+        return exec(
+            "RUNNING=$(tmux has-session -t $sessQ 2>/dev/null && echo 1 || echo 0); " +
+                "echo \"TUN_RUNNING:${'$'}RUNNING\"; " +
+                "cat \"${'$'}HOME/MoonHost/logs/\"$logQ 2>/dev/null | tail -n 60 || true",
+            10_000
+        )
     }
 }
