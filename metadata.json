@@ -1,0 +1,6 @@
+{
+  "name": "MoonHost",
+  "description": "Self-hosted Minecraft server manager for Android over Termux SSH/SFTP with live console, tmux supervision, multi-source mod/plugin resolution, safe backups, and worldwide localization.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

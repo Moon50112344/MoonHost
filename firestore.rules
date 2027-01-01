@@ -1,0 +1,188 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Server-only authentication/OTP collections (accessed solely by Cloud Functions Admin SDK)
+    match /server_auth_challenges/{docId} {
+      allow read, write: if false;
+    }
+    match /server_rate_limits/{docId} {
+      allow read, write: if false;
+    }
+
+    // --- Global Hardened Helpers ---
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isSignedIn() { return request.auth != null; }
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    // Enforce Google Sign-In OR server-verified Email OTP custom claim (cannot be bypassed client-side)
+    function isVerifiedMoonHostAuth() {
+      return isSignedIn() && (
+        request.auth.token.firebase.sign_in_provider == 'google.com' ||
+        request.auth.token.email_otp_verified == true
+      );
+    }
+    function isOwner(userId) {
+      return isVerifiedMoonHostAuth() && request.auth.uid == userId;
+    }
+    function isValidTimestampBound(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    // --- Entity Validators ---
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 20 &&
+             data.languageCode is string && data.languageCode.size() >= 2 && data.languageCode.size() <= 16 &&
+             data.themeMode in ['SYSTEM', 'LIGHT', 'DARK'] &&
+             data.onboardingCompleted is bool &&
+             data.termuxOnboardingCompleted is bool &&
+             (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 120)) &&
+             (!('notificationsEnabled' in data) || data.notificationsEnabled is bool) &&
+             (!('backgroundMonitorEnabled' in data) || data.backgroundMonitorEnabled is bool) &&
+             (!('autoBackupDefaultInterval' in data) || data.autoBackupDefaultInterval in ['OFF', 'HOURS_6', 'HOURS_12', 'HOURS_24', 'WEEKLY']) &&
+             (!('authProvider' in data) || (data.authProvider is string && data.authProvider.size() <= 32)) &&
+             isValidTimestampBound(data.createdAt) &&
+             isValidTimestampBound(data.updatedAt);
+    }
+
+    function isValidDeviceRecord(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 80 &&
+             data.appVersion is string && data.appVersion.size() >= 1 && data.appVersion.size() <= 32 &&
+             data.syncMode in ['TRANSFER', 'SHARED', 'PRIMARY'] &&
+             (!('hasLocalTermux' in data) || data.hasLocalTermux is bool) &&
+             isValidTimestampBound(data.createdAt) &&
+             isValidTimestampBound(data.lastSeenAt);
+    }
+
+    function isValidServerMetadata(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 40 &&
+             data.directoryName is string && data.directoryName.size() >= 1 && data.directoryName.size() <= 64 &&
+             data.directoryName.matches('^[a-zA-Z0-9_\\-]+$') &&
+             data.software is string && data.software.size() >= 1 && data.software.size() <= 32 &&
+             data.minecraftVersion is string && data.minecraftVersion.size() >= 1 && data.minecraftVersion.size() <= 32 &&
+             data.ramMb is int && data.ramMb >= 256 && data.ramMb <= 65536 &&
+             data.serverPort is int && data.serverPort >= 1024 && data.serverPort <= 65535 &&
+             data.ownerDeviceId is string && data.ownerDeviceId.size() >= 1 && data.ownerDeviceId.size() <= 128 &&
+             data.lastKnownStatus in ['STOPPED', 'RUNNING', 'STARTING', 'STOPPING', 'CRASHED', 'UNKNOWN'] &&
+             data.lockFencingToken is int && data.lockFencingToken >= 0 &&
+             (!('javaMajor' in data) || (data.javaMajor is int && data.javaMajor >= 8 && data.javaMajor <= 30)) &&
+             (!('diskQuotaAdvisoryMb' in data) || (data.diskQuotaAdvisoryMb is int && data.diskQuotaAdvisoryMb >= 0 && data.diskQuotaAdvisoryMb <= 1048576)) &&
+             (!('cpuThreadsAdvisory' in data) || (data.cpuThreadsAdvisory is int && data.cpuThreadsAdvisory >= 0 && data.cpuThreadsAdvisory <= 128)) &&
+             (!('sshHostFingerprint' in data) || data.sshHostFingerprint == null || (data.sshHostFingerprint is string && data.sshHostFingerprint.size() <= 128)) &&
+             (!('onlinePlayers' in data) || (data.onlinePlayers is int && data.onlinePlayers >= 0 && data.onlinePlayers <= 100000)) &&
+             (!('maxPlayers' in data) || (data.maxPlayers is int && data.maxPlayers >= 1 && data.maxPlayers <= 100000)) &&
+             (!('lockOwnerDeviceId' in data) || data.lockOwnerDeviceId == null || (data.lockOwnerDeviceId is string && data.lockOwnerDeviceId.size() <= 128)) &&
+             (!('lockOperation' in data) || data.lockOperation == null || (data.lockOperation is string && data.lockOperation.size() <= 40)) &&
+             (!('lockExpiresAtMs' in data) || data.lockExpiresAtMs == null || data.lockExpiresAtMs is int) &&
+             (!('lockHeartbeatAtMs' in data) || data.lockHeartbeatAtMs == null || data.lockHeartbeatAtMs is int) &&
+             (!('lastVerifiedAt' in data) || data.lastVerifiedAt == null || isValidTimestampBound(data.lastVerifiedAt)) &&
+             isValidTimestampBound(data.createdAt) &&
+             isValidTimestampBound(data.updatedAt);
+    }
+
+    function isValidBackupMetadata(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.serverId is string && data.serverId.size() >= 1 && data.serverId.size() <= 128 &&
+             data.archiveName is string && data.archiveName.size() >= 1 && data.archiveName.size() <= 128 &&
+             data.sizeBytes is int && data.sizeBytes >= 0 &&
+             data.scheduleType in ['MANUAL', 'HOURS_6', 'HOURS_12', 'HOURS_24', 'WEEKLY'] &&
+             data.status in ['COMPLETE', 'INCOMPLETE', 'CORRUPTED', 'IN_PROGRESS'] &&
+             data.pinned is bool &&
+             data.storageLocation == 'TERMUX' &&
+             (!('sha256' in data) || data.sha256 == null || (data.sha256 is string && data.sha256.size() <= 64)) &&
+             (!('minecraftVersion' in data) || data.minecraftVersion == null || (data.minecraftVersion is string && data.minecraftVersion.size() <= 32)) &&
+             (!('software' in data) || data.software == null || (data.software is string && data.software.size() <= 32)) &&
+             isValidTimestampBound(data.createdAt) &&
+             isValidTimestampBound(data.updatedAt);
+    }
+
+    // --- User Profile (Owner Only) ---
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if isOwner(userId);
+
+      allow create: if isValidId(userId) && isOwner(userId) &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'languageCode', 'themeMode', 'onboardingCompleted', 'termuxOnboardingCompleted', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'email', 'displayName', 'languageCode', 'themeMode', 'onboardingCompleted', 'termuxOnboardingCompleted', 'notificationsEnabled', 'backgroundMonitorEnabled', 'autoBackupDefaultInterval', 'authProvider', 'createdAt', 'updatedAt']) &&
+                       isValidUserProfile(incoming());
+
+      allow update: if isValidId(userId) && isOwner(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'languageCode', 'themeMode', 'onboardingCompleted', 'termuxOnboardingCompleted', 'notificationsEnabled', 'backgroundMonitorEnabled', 'autoBackupDefaultInterval', 'authProvider', 'updatedAt']);
+
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      // --- Registered Devices Subcollection ---
+      match /devices/{deviceId} {
+        allow get: if isValidId(userId) && isValidId(deviceId) && isOwner(userId);
+        allow list: if isOwner(userId);
+
+        allow create: if isValidId(userId) && isValidId(deviceId) && isOwner(userId) &&
+                         incoming().keys().hasAll(['userId', 'deviceName', 'appVersion', 'syncMode', 'createdAt', 'lastSeenAt']) &&
+                         incoming().keys().hasOnly(['userId', 'deviceName', 'appVersion', 'syncMode', 'hasLocalTermux', 'createdAt', 'lastSeenAt']) &&
+                         isValidDeviceRecord(incoming());
+
+        allow update: if isValidId(userId) && isValidId(deviceId) && isOwner(userId) &&
+                         isValidDeviceRecord(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['deviceName', 'appVersion', 'syncMode', 'hasLocalTermux', 'lastSeenAt']);
+
+        allow delete: if isValidId(userId) && isValidId(deviceId) && isOwner(userId);
+      }
+
+      // --- Server Metadata & Distributed Lease Subcollection ---
+      match /servers/{serverId} {
+        allow get: if isValidId(userId) && isValidId(serverId) && isOwner(userId);
+        allow list: if isOwner(userId);
+
+        allow create: if isValidId(userId) && isValidId(serverId) && isOwner(userId) &&
+                         incoming().keys().hasAll(['userId', 'name', 'directoryName', 'software', 'minecraftVersion', 'ramMb', 'serverPort', 'ownerDeviceId', 'lastKnownStatus', 'lockFencingToken', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'directoryName', 'software', 'minecraftVersion', 'javaMajor', 'ramMb', 'diskQuotaAdvisoryMb', 'cpuThreadsAdvisory', 'serverPort', 'ownerDeviceId', 'sshHostFingerprint', 'lastKnownStatus', 'onlinePlayers', 'maxPlayers', 'lockOwnerDeviceId', 'lockOperation', 'lockFencingToken', 'lockExpiresAtMs', 'lockHeartbeatAtMs', 'lastVerifiedAt', 'createdAt', 'updatedAt']) &&
+                         isValidServerMetadata(incoming());
+
+        // Enforce strictly non-decreasing fencing token on every update
+        allow update: if isValidId(userId) && isValidId(serverId) && isOwner(userId) &&
+                         isValidServerMetadata(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().lockFencingToken >= existing().lockFencingToken &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'software', 'minecraftVersion', 'javaMajor', 'ramMb', 'diskQuotaAdvisoryMb', 'cpuThreadsAdvisory', 'serverPort', 'ownerDeviceId', 'sshHostFingerprint', 'lastKnownStatus', 'onlinePlayers', 'maxPlayers', 'lockOwnerDeviceId', 'lockOperation', 'lockFencingToken', 'lockExpiresAtMs', 'lockHeartbeatAtMs', 'lastVerifiedAt', 'updatedAt']);
+
+        allow delete: if isValidId(userId) && isValidId(serverId) && isOwner(userId);
+      }
+
+      // --- Backup Metadata Subcollection ---
+      match /backups/{backupId} {
+        allow get: if isValidId(userId) && isValidId(backupId) && isOwner(userId);
+        allow list: if isOwner(userId);
+
+        allow create: if isValidId(userId) && isValidId(backupId) && isOwner(userId) &&
+                         incoming().keys().hasAll(['userId', 'serverId', 'archiveName', 'sizeBytes', 'scheduleType', 'status', 'pinned', 'storageLocation', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'serverId', 'archiveName', 'sizeBytes', 'sha256', 'scheduleType', 'status', 'pinned', 'minecraftVersion', 'software', 'storageLocation', 'createdAt', 'updatedAt']) &&
+                         isValidBackupMetadata(incoming());
+
+        allow update: if isValidId(userId) && isValidId(backupId) && isOwner(userId) &&
+                         isValidBackupMetadata(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().serverId == existing().serverId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['archiveName', 'sizeBytes', 'sha256', 'scheduleType', 'status', 'pinned', 'minecraftVersion', 'software', 'updatedAt']);
+
+        allow delete: if isValidId(userId) && isValidId(backupId) && isOwner(userId);
+      }
+    }
+  }
+}

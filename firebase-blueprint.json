@@ -1,0 +1,110 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Synced MoonHost user profile and preferences (never stores SSH passwords, private keys, or OTP codes).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase UID" },
+        "email": { "type": "string", "description": "Verified @gmail.com email address (owner-read only)" },
+        "displayName": { "type": "string", "description": "User chosen name (1-20 characters, asked once per account)" },
+        "languageCode": { "type": "string", "description": "BCP-47 language code (e.g. en, vi, ar, zh-Hans)" },
+        "themeMode": { "type": "string", "enum": ["SYSTEM", "LIGHT", "DARK"] },
+        "onboardingCompleted": { "type": "boolean" },
+        "termuxOnboardingCompleted": { "type": "boolean" },
+        "notificationsEnabled": { "type": "boolean" },
+        "backgroundMonitorEnabled": { "type": "boolean" },
+        "autoBackupDefaultInterval": { "type": "string", "enum": ["OFF", "HOURS_6", "HOURS_12", "HOURS_24", "WEEKLY"] },
+        "authProvider": { "type": "string", "description": "google.com or email_otp" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "displayName", "languageCode", "themeMode", "onboardingCompleted", "termuxOnboardingCompleted", "createdAt", "updatedAt"]
+    },
+    "DeviceRecord": {
+      "title": "DeviceRecord",
+      "description": "Registered Android device metadata for multi-device sync prompt.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "deviceName": { "type": "string" },
+        "appVersion": { "type": "string" },
+        "syncMode": { "type": "string", "enum": ["TRANSFER", "SHARED", "PRIMARY"] },
+        "hasLocalTermux": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "FieldValue.serverTimestamp()" },
+        "lastSeenAt": { "type": "string", "format": "date-time", "description": "FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "deviceName", "appVersion", "syncMode", "createdAt", "lastSeenAt"]
+    },
+    "ServerMetadata": {
+      "title": "ServerMetadata",
+      "description": "Cloud-synced Minecraft server metadata with distributed lease & monotonic fencing token (no world files or SSH secrets).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "directoryName": { "type": "string" },
+        "software": { "type": "string" },
+        "minecraftVersion": { "type": "string" },
+        "javaMajor": { "type": "integer" },
+        "ramMb": { "type": "integer" },
+        "diskQuotaAdvisoryMb": { "type": "integer" },
+        "cpuThreadsAdvisory": { "type": "integer" },
+        "serverPort": { "type": "integer" },
+        "ownerDeviceId": { "type": "string" },
+        "sshHostFingerprint": { "type": "string" },
+        "lastKnownStatus": { "type": "string", "enum": ["STOPPED", "RUNNING", "STARTING", "STOPPING", "CRASHED", "UNKNOWN"] },
+        "onlinePlayers": { "type": "integer" },
+        "maxPlayers": { "type": "integer" },
+        "lockOwnerDeviceId": { "type": "string" },
+        "lockOperation": { "type": "string" },
+        "lockFencingToken": { "type": "integer" },
+        "lockExpiresAtMs": { "type": "integer" },
+        "lockHeartbeatAtMs": { "type": "integer" },
+        "lastVerifiedAt": { "type": "string", "format": "date-time", "description": "Optional timestamp of last verified SSH probe" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "name", "directoryName", "software", "minecraftVersion", "ramMb", "serverPort", "ownerDeviceId", "lastKnownStatus", "lockFencingToken", "createdAt", "updatedAt"]
+    },
+    "BackupMetadata": {
+      "title": "BackupMetadata",
+      "description": "Cloud-synced metadata for backups stored physically on Termux.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "serverId": { "type": "string" },
+        "archiveName": { "type": "string" },
+        "sizeBytes": { "type": "integer" },
+        "sha256": { "type": "string" },
+        "scheduleType": { "type": "string", "enum": ["MANUAL", "HOURS_6", "HOURS_12", "HOURS_24", "WEEKLY"] },
+        "status": { "type": "string", "enum": ["COMPLETE", "INCOMPLETE", "CORRUPTED", "IN_PROGRESS"] },
+        "pinned": { "type": "boolean" },
+        "minecraftVersion": { "type": "string" },
+        "software": { "type": "string" },
+        "storageLocation": { "type": "string", "enum": ["TERMUX"] },
+        "createdAt": { "type": "string", "format": "date-time", "description": "FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "serverId", "archiveName", "sizeBytes", "scheduleType", "status", "pinned", "storageLocation", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Per-user MoonHost profile and synced preferences."
+    },
+    "/users/{userId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/DeviceRecord" },
+      "description": "Per-user registered Android devices."
+    },
+    "/users/{userId}/servers/{serverId}": {
+      "schema": { "$ref": "#/entities/ServerMetadata" },
+      "description": "Per-user server metadata and distributed lease state."
+    },
+    "/users/{userId}/backups/{backupId}": {
+      "schema": { "$ref": "#/entities/BackupMetadata" },
+      "description": "Per-user backup metadata pointing to Termux archives."
+    }
+  }
+}
