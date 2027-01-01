@@ -79,6 +79,9 @@ class TermuxSshClient(private val prefsStore: LocalPreferencesStore) {
     var lastLatencyMs: Long = -1L
         private set
 
+    @Volatile
+    private var scriptsVerifiedRev: Int = -1
+
     init {
         if (Security.getProvider("BC") == null) {
             runCatching { Security.addProvider(BouncyCastleProvider()) }
@@ -154,6 +157,7 @@ class TermuxSshClient(private val prefsStore: LocalPreferencesStore) {
         runCatching { activeSession?.disconnect() }
         activeSession = null
         lastLatencyMs = -1L
+        scriptsVerifiedRev = -1
     }
 
     suspend fun exec(command: String, timeoutMs: Int = 20_000): SshResult<String> = withContext(Dispatchers.IO) {
@@ -189,17 +193,52 @@ class TermuxSshClient(private val prefsStore: LocalPreferencesStore) {
 
     suspend fun bootstrapMoonHost(): SshResult<Unit> = withContext(Dispatchers.IO) {
         when (val res = exec(TermuxScripts.bootstrapScript(), 25_000)) {
-            is SshResult.Success -> {
-                // Deploy supervisor, backup, scheduler & restore scripts idempotently
-                writeTextFile("MoonHost/scripts/moonhost_supervisor.sh", TermuxScripts.SUPERVISOR_SCRIPT)
-                writeTextFile("MoonHost/scripts/moonhost_backup.sh", TermuxScripts.BACKUP_SCRIPT)
-                writeTextFile("MoonHost/scripts/moonhost_scheduler.sh", TermuxScripts.SCHEDULER_SCRIPT)
-                writeTextFile("MoonHost/scripts/moonhost_restore.sh", TermuxScripts.RESTORE_SCRIPT)
-                exec("chmod 700 \$HOME/MoonHost/scripts/moonhost_*.sh")
-                SshResult.Success(Unit)
-            }
+            is SshResult.Success -> deployAllScripts()
             is SshResult.Failure -> res
             is SshResult.HostKeyPrompt -> res
+        }
+    }
+
+    private suspend fun deployAllScripts(): SshResult<Unit> = withContext(Dispatchers.IO) {
+        val mkdirRes = exec("mkdir -p \"\$HOME/MoonHost/scripts\" && chmod 700 \"\$HOME/MoonHost/scripts\"", 10_000)
+        if (mkdirRes is SshResult.Failure) return@withContext mkdirRes
+        if (mkdirRes is SshResult.HostKeyPrompt) return@withContext mkdirRes
+        val w1 = writeTextFile("MoonHost/scripts/moonhost_supervisor.sh", TermuxScripts.SUPERVISOR_SCRIPT)
+        if (w1 is SshResult.Failure) return@withContext w1
+        val w2 = writeTextFile("MoonHost/scripts/moonhost_backup.sh", TermuxScripts.BACKUP_SCRIPT)
+        if (w2 is SshResult.Failure) return@withContext w2
+        val w3 = writeTextFile("MoonHost/scripts/moonhost_scheduler.sh", TermuxScripts.SCHEDULER_SCRIPT)
+        if (w3 is SshResult.Failure) return@withContext w3
+        val w4 = writeTextFile("MoonHost/scripts/moonhost_restore.sh", TermuxScripts.RESTORE_SCRIPT)
+        if (w4 is SshResult.Failure) return@withContext w4
+        val chmodRes = exec("chmod 700 \"\$HOME/MoonHost/scripts/\"moonhost_*.sh", 10_000)
+        if (chmodRes is SshResult.Failure) return@withContext chmodRes
+        scriptsVerifiedRev = TermuxScripts.SUPERVISOR_REVISION
+        SshResult.Success(Unit)
+    }
+
+    /**
+     * Checks whether the Termux device already has the latest MoonHost supervisor/backup/restore
+     * scripts (MOONHOST_SUPERVISOR_REV). If missing or outdated (e.g., older scripts that leaked
+     * flock FD 9 onto tmux), transparently re-deploys them without any manual user steps.
+     */
+    suspend fun ensureSupervisorScriptsFresh(): SshResult<Unit> = withContext(Dispatchers.IO) {
+        if (scriptsVerifiedRev == TermuxScripts.SUPERVISOR_REVISION) {
+            return@withContext SshResult.Success(Unit)
+        }
+        val revMarker = "MOONHOST_SUPERVISOR_REV=${TermuxScripts.SUPERVISOR_REVISION}"
+        val checkCmd = "grep -qF ${Validators.shellQuote(revMarker)} \"\$HOME/MoonHost/scripts/moonhost_supervisor.sh\" 2>/dev/null && echo REV_OK || echo REV_OUTDATED"
+        when (val check = exec(checkCmd, 10_000)) {
+            is SshResult.Success -> {
+                if (check.data.contains("REV_OK")) {
+                    scriptsVerifiedRev = TermuxScripts.SUPERVISOR_REVISION
+                    SshResult.Success(Unit)
+                } else {
+                    deployAllScripts()
+                }
+            }
+            is SshResult.Failure -> check
+            is SshResult.HostKeyPrompt -> check
         }
     }
 
@@ -270,17 +309,29 @@ class TermuxSshClient(private val prefsStore: LocalPreferencesStore) {
         }
     }
 
-    suspend fun startServer(serverId: String, fencingToken: Long, ramMb: Int, jarName: String = "server.jar"): SshResult<String> =
-        exec(
+    suspend fun startServer(serverId: String, fencingToken: Long, ramMb: Int, jarName: String = "server.jar"): SshResult<String> {
+        when (val fresh = ensureSupervisorScriptsFresh()) {
+            is SshResult.Failure -> return fresh
+            is SshResult.HostKeyPrompt -> return fresh
+            is SshResult.Success -> Unit
+        }
+        return exec(
             "sh \$HOME/MoonHost/scripts/moonhost_supervisor.sh start ${Validators.shellQuote(serverId)} $fencingToken $ramMb ${Validators.shellQuote(jarName)}",
-            20_000
+            25_000
         )
+    }
 
-    suspend fun stopServer(serverId: String, fencingToken: Long): SshResult<String> =
-        exec(
+    suspend fun stopServer(serverId: String, fencingToken: Long): SshResult<String> {
+        when (val fresh = ensureSupervisorScriptsFresh()) {
+            is SshResult.Failure -> return fresh
+            is SshResult.HostKeyPrompt -> return fresh
+            is SshResult.Success -> Unit
+        }
+        return exec(
             "sh \$HOME/MoonHost/scripts/moonhost_supervisor.sh stop ${Validators.shellQuote(serverId)} $fencingToken",
-            35_000
+            40_000
         )
+    }
 
     suspend fun sendConsoleCommand(serverId: String, command: String): SshResult<String> =
         exec(
@@ -288,12 +339,23 @@ class TermuxSshClient(private val prefsStore: LocalPreferencesStore) {
             10_000
         )
 
-    suspend fun emergencyStopAllManaged(): SshResult<String> =
-        exec("sh \$HOME/MoonHost/scripts/moonhost_supervisor.sh emergency-stop-all", 45_000)
+    suspend fun emergencyStopAllManaged(): SshResult<String> {
+        when (val fresh = ensureSupervisorScriptsFresh()) {
+            is SshResult.Failure -> return fresh
+            is SshResult.HostKeyPrompt -> return fresh
+            is SshResult.Success -> Unit
+        }
+        return exec("sh \$HOME/MoonHost/scripts/moonhost_supervisor.sh emergency-stop-all", 45_000)
+    }
 
     suspend fun deleteServer(serverId: String, fencingToken: Long): SshResult<String> {
         if (!Validators.isValidServerDirName(serverId)) {
             return SshResult.Failure(MoonHostError.fromCode(MoonHostErrorCode.PERMISSION_DENIED, "Invalid server directory ID."))
+        }
+        when (val fresh = ensureSupervisorScriptsFresh()) {
+            is SshResult.Failure -> return fresh
+            is SshResult.HostKeyPrompt -> return fresh
+            is SshResult.Success -> Unit
         }
         return exec(
             "sh \$HOME/MoonHost/scripts/moonhost_supervisor.sh delete ${Validators.shellQuote(serverId)} $fencingToken",
@@ -363,11 +425,17 @@ class TermuxSshClient(private val prefsStore: LocalPreferencesStore) {
         }
     }
 
-    suspend fun startDetachedRestore(serverId: String, archiveName: String, fencingToken: Long): SshResult<String> =
-        exec(
+    suspend fun startDetachedRestore(serverId: String, archiveName: String, fencingToken: Long): SshResult<String> {
+        when (val fresh = ensureSupervisorScriptsFresh()) {
+            is SshResult.Failure -> return fresh
+            is SshResult.HostKeyPrompt -> return fresh
+            is SshResult.Success -> Unit
+        }
+        return exec(
             "sh \$HOME/MoonHost/scripts/moonhost_restore.sh ${Validators.shellQuote(serverId)} ${Validators.shellQuote(archiveName)} $fencingToken",
             60_000
         )
+    }
 
     suspend fun installBackupSchedule(serverId: String, intervalSeconds: Long, keepCount: Int = 5): SshResult<String> =
         exec(
@@ -614,7 +682,7 @@ class TermuxSshClient(private val prefsStore: LocalPreferencesStore) {
             return SshResult.Failure(MoonHostError.fromCode(MoonHostErrorCode.PERMISSION_DENIED, "Invalid server ID."))
         }
         val cleanSub = subPath.trim('/')
-        val protected = setOf(".lock", ".backup.lock", ".moonhost_run.json", ".backup_state.json", ".restore_state.json", ".fencing_token")
+        val protected = setOf(".lock", ".mh_op.lock", ".backup.lock", ".moonhost_run.json", ".backup_state.json", ".restore_state.json", ".fencing_token")
         if (cleanSub.isEmpty() || cleanSub in protected || !Validators.isValidPathInsideRoot("/MoonHost/servers/$serverId", cleanSub)) {
             return SshResult.Failure(MoonHostError.fromCode(MoonHostErrorCode.PERMISSION_DENIED, "Cannot delete protected or invalid path."))
         }

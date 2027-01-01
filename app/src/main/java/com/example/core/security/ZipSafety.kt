@@ -37,6 +37,7 @@ object ZipSafety {
         ".moonhost_run.json",
         ".moonhost_server.json",
         ".lock",
+        ".mh_op.lock",
         ".backup.lock",
         ".backup_state.json",
         ".restore_state.json",

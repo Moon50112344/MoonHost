@@ -9,6 +9,7 @@ package com.example.core.ssh
  */
 object TermuxScripts {
     const val BASE_DIR = "\$HOME/MoonHost"
+    const val SUPERVISOR_REVISION = 2
     val REQUIRED_SUBDIRS = listOf(
         "servers", "backups", "downloads", "uploads", "logs",
         "cache", "runtimes", "software", "scripts", "config", "temp"
@@ -44,6 +45,7 @@ object TermuxScripts {
      */
     val SUPERVISOR_SCRIPT: String = """
         #!/data/data/com.termux/files/usr/bin/sh
+        # MOONHOST_SUPERVISOR_REV=$SUPERVISOR_REVISION
         set -eu
         BASE="${'$'}HOME/MoonHost"
         CMD="${'$'}{1:-reconcile}"
@@ -94,10 +96,10 @@ object TermuxScripts {
           start)
             DIR="${'$'}BASE/servers/${'$'}SRV_ID"
             [ -d "${'$'}DIR" ] || { echo "SERVER_DIR_MISSING"; exit 2; }
-            exec 9>"${'$'}DIR/.lock"
-            flock -n 9 || { echo "LOCK_BUSY"; exit 3; }
+            exec 9>"${'$'}DIR/.mh_op.lock"
+            flock -w 10 9 || { echo "LOCK_BUSY"; exit 3; }
             check_fencing "${'$'}DIR" "${'$'}TOKEN"
-            if is_verified_alive "${'$'}DIR" "${'$'}SRV_ID" || tmux has-session -t "mh_${'$'}SRV_ID" 2>/dev/null; then
+            if is_verified_alive "${'$'}DIR" "${'$'}SRV_ID" || tmux has-session -t "mh_${'$'}SRV_ID" 2>/dev/null 9>&-; then
               echo "DUPLICATE_SERVER_RUNNING"
               exit 4
             fi
@@ -109,9 +111,10 @@ object TermuxScripts {
             RAM_MB="${'$'}{ARG4:-2048}"
             JAR="${'$'}{ARG5:-server.jar}"
             cd "${'$'}DIR"
-            tmux new-session -d -s "mh_${'$'}SRV_ID" "java -Xms512M -Xmx${'$'}{RAM_MB}M -jar '${'$'}JAR' nogui"
+            # Double-close fd 9 so detached tmux server daemon & JVM never inherit the flock!
+            (exec 9>&-; tmux new-session -d -s "mh_${'$'}SRV_ID" "exec 9>&-; java -Xms512M -Xmx${'$'}{RAM_MB}M -jar '${'$'}JAR' nogui" 9>&-)
             sleep 1
-            PANE_PID=$(tmux list-panes -t "mh_${'$'}SRV_ID" -F '#{pane_pid}' 2>/dev/null | head -n1 || echo "")
+            PANE_PID=$(tmux list-panes -t "mh_${'$'}SRV_ID" -F '#{pane_pid}' 2>/dev/null 9>&- | head -n1 || echo "")
             PROC_START=$(get_proc_start "${'$'}PANE_PID")
             printf '{"serverId":"%s","tmuxSession":"mh_%s","pid":%s,"procStartTime":"%s","startedAt":%s}\n' \
               "${'$'}SRV_ID" "${'$'}SRV_ID" "${'$'}{PANE_PID:-0}" "${'$'}{PROC_START:-}" "$(date +%s)" > "${'$'}DIR/.moonhost_run.json"
@@ -120,14 +123,14 @@ object TermuxScripts {
           stop)
             DIR="${'$'}BASE/servers/${'$'}SRV_ID"
             [ -d "${'$'}DIR" ] || { echo "STOPPED"; exit 0; }
-            exec 9>"${'$'}DIR/.lock"
-            flock -n 9 || { echo "LOCK_BUSY"; exit 3; }
+            exec 9>"${'$'}DIR/.mh_op.lock"
+            flock -w 10 9 || { echo "LOCK_BUSY"; exit 3; }
             check_fencing "${'$'}DIR" "${'$'}TOKEN"
-            if tmux has-session -t "mh_${'$'}SRV_ID" 2>/dev/null; then
-              tmux send-keys -t "mh_${'$'}SRV_ID" -l -- "stop"
-              tmux send-keys -t "mh_${'$'}SRV_ID" Enter
+            if tmux has-session -t "mh_${'$'}SRV_ID" 2>/dev/null 9>&-; then
+              tmux send-keys -t "mh_${'$'}SRV_ID" -l -- "stop" 9>&-
+              tmux send-keys -t "mh_${'$'}SRV_ID" Enter 9>&-
               i=0
-              while [ "${'$'}i" -lt 20 ] && tmux has-session -t "mh_${'$'}SRV_ID" 2>/dev/null; do
+              while [ "${'$'}i" -lt 20 ] && tmux has-session -t "mh_${'$'}SRV_ID" 2>/dev/null 9>&-; do
                 sleep 1
                 i=$((i + 1))
               done
@@ -188,14 +191,14 @@ object TermuxScripts {
               echo "DELETED"
               exit 0
             fi
-            exec 9>"${'$'}DIR/.lock"
-            flock -n 9 || { echo "LOCK_BUSY"; exit 3; }
+            exec 9>"${'$'}DIR/.mh_op.lock"
+            flock -w 10 9 || { echo "LOCK_BUSY"; exit 3; }
             check_fencing "${'$'}DIR" "${'$'}TOKEN"
-            if tmux has-session -t "mh_${'$'}SRV_ID" 2>/dev/null; then
-              tmux send-keys -t "mh_${'$'}SRV_ID" -l -- "stop"
-              tmux send-keys -t "mh_${'$'}SRV_ID" Enter
+            if tmux has-session -t "mh_${'$'}SRV_ID" 2>/dev/null 9>&-; then
+              tmux send-keys -t "mh_${'$'}SRV_ID" -l -- "stop" 9>&-
+              tmux send-keys -t "mh_${'$'}SRV_ID" Enter 9>&-
               i=0
-              while [ "${'$'}i" -lt 15 ] && tmux has-session -t "mh_${'$'}SRV_ID" 2>/dev/null; do
+              while [ "${'$'}i" -lt 15 ] && tmux has-session -t "mh_${'$'}SRV_ID" 2>/dev/null 9>&-; do
                 sleep 1
                 i=$((i + 1))
               done
@@ -236,7 +239,7 @@ object TermuxScripts {
         BKP_DIR="${'$'}BASE/backups/${'$'}SRV_ID"
         mkdir -p "${'$'}BKP_DIR"
         exec 8>"${'$'}DIR/.backup.lock"
-        flock -n 8 || { echo "BACKUP_ALREADY_RUNNING"; exit 3; }
+        flock -w 10 8 || { echo "BACKUP_ALREADY_RUNNING"; exit 3; }
 
         SAVE_OFF_SET=0
         STATE_FILE="${'$'}DIR/.backup_state.json"
@@ -245,21 +248,21 @@ object TermuxScripts {
         START_TIME=$(awk '{print ${'$'}22}' "/proc/${'$'}${'$'}/stat" 2>/dev/null || echo "")
 
         cleanup() {
-          if [ "${'$'}SAVE_OFF_SET" = "1" ] && tmux has-session -t "mh_${'$'}SRV_ID" 2>/dev/null; then
-            tmux send-keys -t "mh_${'$'}SRV_ID" -l -- "save-on"
-            tmux send-keys -t "mh_${'$'}SRV_ID" Enter
+          if [ "${'$'}SAVE_OFF_SET" = "1" ] && tmux has-session -t "mh_${'$'}SRV_ID" 2>/dev/null 8>&-; then
+            tmux send-keys -t "mh_${'$'}SRV_ID" -l -- "save-on" 8>&-
+            tmux send-keys -t "mh_${'$'}SRV_ID" Enter 8>&-
             printf '{"phase":"save_on_restored","pid":%s,"procStartTime":"%s","updatedAt":%s}\n' "${'$'}${'$'}" "${'$'}START_TIME" "$(date +%s)" > "${'$'}STATE_FILE"
           fi
         }
         trap cleanup EXIT INT TERM HUP
 
-        if tmux has-session -t "mh_${'$'}SRV_ID" 2>/dev/null; then
+        if tmux has-session -t "mh_${'$'}SRV_ID" 2>/dev/null 8>&-; then
           printf '{"phase":"save_off_active","fencingToken":%s,"pid":%s,"procStartTime":"%s","startedAt":%s}\n' "${'$'}TOKEN" "${'$'}${'$'}" "${'$'}START_TIME" "$(date +%s)" > "${'$'}STATE_FILE"
-          tmux send-keys -t "mh_${'$'}SRV_ID" -l -- "save-off"
-          tmux send-keys -t "mh_${'$'}SRV_ID" Enter
+          tmux send-keys -t "mh_${'$'}SRV_ID" -l -- "save-off" 8>&-
+          tmux send-keys -t "mh_${'$'}SRV_ID" Enter 8>&-
           SAVE_OFF_SET=1
-          tmux send-keys -t "mh_${'$'}SRV_ID" -l -- "save-all flush"
-          tmux send-keys -t "mh_${'$'}SRV_ID" Enter
+          tmux send-keys -t "mh_${'$'}SRV_ID" -l -- "save-all flush" 8>&-
+          tmux send-keys -t "mh_${'$'}SRV_ID" Enter 8>&-
           sleep 3
         fi
 
@@ -267,6 +270,7 @@ object TermuxScripts {
         tar -czf "${'$'}PART_FILE" \
           --exclude='session.lock' \
           --exclude='.lock' \
+          --exclude='.mh_op.lock' \
           --exclude='.backup.lock' \
           --exclude='.moonhost_run.json' \
           --exclude='.backup_state.json' \
@@ -367,10 +371,10 @@ object TermuxScripts {
 
         [ -f "${'$'}BKP_FILE" ] || { echo "BACKUP_MISSING"; exit 2; }
         mkdir -p "${'$'}DIR" "${'$'}BASE/temp"
-        exec 9>"${'$'}DIR/.lock"
-        flock -n 9 || { echo "LOCK_BUSY"; exit 3; }
+        exec 9>"${'$'}DIR/.mh_op.lock"
+        flock -w 10 9 || { echo "LOCK_BUSY"; exit 3; }
 
-        if tmux has-session -t "mh_${'$'}SRV_ID" 2>/dev/null; then
+        if tmux has-session -t "mh_${'$'}SRV_ID" 2>/dev/null 9>&-; then
           echo "SERVER_MUST_BE_STOPPED"
           exit 4
         fi
@@ -397,6 +401,7 @@ object TermuxScripts {
 
         tar -xzf "${'$'}BKP_FILE" -C "${'$'}STAGE" \
           --exclude='.lock' \
+          --exclude='.mh_op.lock' \
           --exclude='.backup.lock' \
           --exclude='.moonhost_run.json' \
           --exclude='.backup_state.json' \
@@ -413,7 +418,7 @@ object TermuxScripts {
             [ -e "${'$'}E" ] || continue
             BN=$(basename "${'$'}E")
             case "${'$'}BN" in
-              .lock|.backup.lock|.moonhost_run.json|.backup_state.json|.restore_state.json|.fencing_token) continue ;;
+              .lock|.mh_op.lock|.backup.lock|.moonhost_run.json|.backup_state.json|.restore_state.json|.fencing_token) continue ;;
             esac
             rm -rf "${'$'}DIR/${'$'}BN"
             mv "${'$'}E" "${'$'}DIR/${'$'}BN"
@@ -426,7 +431,7 @@ object TermuxScripts {
           [ -e "${'$'}E" ] || continue
           BN=$(basename "${'$'}E")
           case "${'$'}BN" in
-            .lock|.backup.lock|.moonhost_run.json|.backup_state.json|.restore_state.json|.fencing_token) continue ;;
+            .lock|.mh_op.lock|.backup.lock|.moonhost_run.json|.backup_state.json|.restore_state.json|.fencing_token) continue ;;
           esac
           rm -rf "${'$'}E"
         done
@@ -436,7 +441,7 @@ object TermuxScripts {
           [ -e "${'$'}E" ] || continue
           BN=$(basename "${'$'}E")
           case "${'$'}BN" in
-            .lock|.backup.lock|.moonhost_run.json|.backup_state.json|.restore_state.json|.fencing_token) continue ;;
+            .lock|.mh_op.lock|.backup.lock|.moonhost_run.json|.backup_state.json|.restore_state.json|.fencing_token) continue ;;
           esac
           if ! mv "${'$'}E" "${'$'}DIR/${'$'}BN"; then
             rollback_now

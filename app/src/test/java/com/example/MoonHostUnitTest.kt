@@ -380,6 +380,21 @@ class MoonHostUnitTest {
         assertFalse("Termux scripts must never call su or sudo!", rootPattern.containsMatchIn(allScripts))
     }
 
+    @Test
+    fun supervisorScript_closesFlockFdAndUsesRevisionedLock() {
+        assertTrue(TermuxScripts.SUPERVISOR_REVISION >= 2)
+        assertTrue(TermuxScripts.SUPERVISOR_SCRIPT.contains("MOONHOST_SUPERVISOR_REV=${TermuxScripts.SUPERVISOR_REVISION}"))
+        assertTrue(TermuxScripts.SUPERVISOR_SCRIPT.contains(".mh_op.lock"))
+        assertTrue(TermuxScripts.SUPERVISOR_SCRIPT.contains("flock -w 10 9"))
+        assertTrue(TermuxScripts.SUPERVISOR_SCRIPT.contains("exec 9>&-; tmux new-session"))
+        assertTrue(TermuxScripts.SUPERVISOR_SCRIPT.contains("9>&-"))
+        assertTrue(TermuxScripts.BACKUP_SCRIPT.contains("flock -w 10 8"))
+        assertTrue(TermuxScripts.BACKUP_SCRIPT.contains("8>&-"))
+        assertTrue(TermuxScripts.BACKUP_SCRIPT.contains("--exclude='.mh_op.lock'"))
+        assertTrue(TermuxScripts.RESTORE_SCRIPT.contains(".mh_op.lock"))
+        assertTrue(ZipSafety.PROTECTED_INTERNAL_NAMES.contains(".mh_op.lock"))
+    }
+
     private fun assertThrowsUnsafe(block: () -> Unit) {
         var threw = false
         try {

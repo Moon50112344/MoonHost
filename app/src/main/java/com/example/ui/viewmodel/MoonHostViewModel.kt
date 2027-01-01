@@ -932,9 +932,31 @@ class MoonHostViewModel(
             withServerLease(server.id, "DELETE") { token ->
                 _uiState.update { it.copy(isLoading = true) }
                 val delRes = sshClient.deleteServer(server.directoryName, token)
-                if (delRes is SshResult.Failure) {
-                    _uiState.update { it.copy(isLoading = false, error = delRes.error) }
-                    return@withServerLease
+                when (delRes) {
+                    is SshResult.Failure -> {
+                        _uiState.update { it.copy(isLoading = false, error = delRes.error) }
+                        return@withServerLease
+                    }
+                    is SshResult.HostKeyPrompt -> {
+                        _uiState.update { it.copy(isLoading = false, pendingHostKeyPrompt = delRes.decision) }
+                        return@withServerLease
+                    }
+                    is SshResult.Success -> {
+                        val out = delRes.data.trim()
+                        if (!out.contains("DELETED", ignoreCase = true)) {
+                            val friendly = friendlySupervisorMessage(out)
+                            _uiState.update {
+                                it.copy(
+                                    isLoading = false,
+                                    error = MoonHostError.fromCode(
+                                        if (out.contains("LOCK_BUSY", ignoreCase = true)) MoonHostErrorCode.DEVICE_LOCK_BUSY else MoonHostErrorCode.UNKNOWN_ERROR,
+                                        friendly
+                                    )
+                                )
+                            }
+                            return@withServerLease
+                        }
+                    }
                 }
                 repository.deleteServerMetadata(server.id)
                 _uiState.update {
@@ -1155,10 +1177,19 @@ class MoonHostViewModel(
                             _uiState.update { it.copy(statusBanner = "Started '${server.name}'. Opening live log stream...") }
                             startConsoleStream(server)
                         } else {
-                            appendConsoleEvent(ConsoleLevel.ERROR, "Unexpected start response: $out")
-                            setServerPhase(server.id, ServerRuntimePhase.ERROR, out)
+                            val friendly = friendlySupervisorMessage(out)
+                            val errCode = if (out.contains("LOCK_BUSY", ignoreCase = true)) {
+                                MoonHostErrorCode.DEVICE_LOCK_BUSY
+                            } else {
+                                MoonHostErrorCode.UNKNOWN_ERROR
+                            }
+                            appendConsoleEvent(ConsoleLevel.ERROR, "Start failed: $friendly ($out)")
+                            setServerPhase(server.id, ServerRuntimePhase.ERROR, friendly)
                             _uiState.update {
-                                it.copy(error = MoonHostError.fromCode(MoonHostErrorCode.UNKNOWN_ERROR, "Start returned: $out"))
+                                it.copy(
+                                    error = MoonHostError.fromCode(errCode, friendly),
+                                    statusBanner = friendly
+                                )
                             }
                         }
                     }
@@ -1194,17 +1225,38 @@ class MoonHostViewModel(
             withServerLease(server.id, "STOP") { token ->
                 when (val res = sshClient.stopServer(server.directoryName, token)) {
                     is SshResult.Success -> {
-                        repository.updateServerStatus(server.id, "STOPPED", verifiedNow = true)
-                        setServerPhase(server.id, ServerRuntimePhase.IDLE, "")
-                        appendConsoleEvent(ConsoleLevel.SUCCESS, "Server '${server.name}' stopped cleanly.")
-                        _uiState.update { it.copy(statusBanner = "Stopped '${server.name}' gracefully.") }
+                        val out = res.data.trim()
+                        if (out.contains("STOPPED", ignoreCase = true)) {
+                            repository.updateServerStatus(server.id, "STOPPED", verifiedNow = true)
+                            setServerPhase(server.id, ServerRuntimePhase.IDLE, "")
+                            appendConsoleEvent(ConsoleLevel.SUCCESS, "Server '${server.name}' stopped cleanly.")
+                            _uiState.update { it.copy(statusBanner = "Stopped '${server.name}' gracefully.") }
+                        } else {
+                            val friendly = friendlySupervisorMessage(out)
+                            val errCode = if (out.contains("LOCK_BUSY", ignoreCase = true)) {
+                                MoonHostErrorCode.DEVICE_LOCK_BUSY
+                            } else {
+                                MoonHostErrorCode.UNKNOWN_ERROR
+                            }
+                            appendConsoleEvent(ConsoleLevel.ERROR, "Stop failed: $friendly ($out)")
+                            setServerPhase(server.id, ServerRuntimePhase.ERROR, friendly)
+                            _uiState.update {
+                                it.copy(
+                                    error = MoonHostError.fromCode(errCode, friendly),
+                                    statusBanner = friendly
+                                )
+                            }
+                        }
                     }
                     is SshResult.Failure -> {
                         appendConsoleEvent(ConsoleLevel.ERROR, "Stop failed: ${res.error.description}")
                         setServerPhase(server.id, ServerRuntimePhase.ERROR, res.error.description)
                         _uiState.update { it.copy(error = res.error) }
                     }
-                    is SshResult.HostKeyPrompt -> _uiState.update { it.copy(pendingHostKeyPrompt = res.decision) }
+                    is SshResult.HostKeyPrompt -> {
+                        setServerPhase(server.id, ServerRuntimePhase.ERROR, "SSH host key verification required.")
+                        _uiState.update { it.copy(pendingHostKeyPrompt = res.decision) }
+                    }
                 }
             }
         }
@@ -1220,12 +1272,62 @@ class MoonHostViewModel(
         viewModelScope.launch {
             appendConsoleEvent(ConsoleLevel.INFO, "Restarting '${server.name}'...")
             setServerPhase(server.id, ServerRuntimePhase.STOPPING, "Stopping before restart...")
+            var stopSucceeded = false
             withServerLease(server.id, "RESTART") { token ->
-                sshClient.stopServer(server.directoryName, token)
-                repository.updateServerStatus(server.id, "STOPPED", verifiedNow = true)
+                when (val stopRes = sshClient.stopServer(server.directoryName, token)) {
+                    is SshResult.Success -> {
+                        val out = stopRes.data.trim()
+                        if (out.contains("STOPPED", ignoreCase = true)) {
+                            repository.updateServerStatus(server.id, "STOPPED", verifiedNow = true)
+                            appendConsoleEvent(ConsoleLevel.INFO, "Stopped '${server.name}' — preparing restart...")
+                            stopSucceeded = true
+                        } else {
+                            val friendly = friendlySupervisorMessage(out)
+                            val errCode = if (out.contains("LOCK_BUSY", ignoreCase = true)) {
+                                MoonHostErrorCode.DEVICE_LOCK_BUSY
+                            } else {
+                                MoonHostErrorCode.UNKNOWN_ERROR
+                            }
+                            appendConsoleEvent(ConsoleLevel.ERROR, "Restart aborted — stop failed: $friendly ($out)")
+                            setServerPhase(server.id, ServerRuntimePhase.ERROR, friendly)
+                            _uiState.update {
+                                it.copy(
+                                    error = MoonHostError.fromCode(errCode, friendly),
+                                    statusBanner = friendly
+                                )
+                            }
+                        }
+                    }
+                    is SshResult.Failure -> {
+                        appendConsoleEvent(ConsoleLevel.ERROR, "Restart aborted — stop failed: ${stopRes.error.description}")
+                        setServerPhase(server.id, ServerRuntimePhase.ERROR, stopRes.error.description)
+                        _uiState.update { it.copy(error = stopRes.error, statusBanner = "Restart aborted — see Console logs.") }
+                    }
+                    is SshResult.HostKeyPrompt -> {
+                        setServerPhase(server.id, ServerRuntimePhase.ERROR, "SSH host key verification required.")
+                        _uiState.update { it.copy(pendingHostKeyPrompt = stopRes.decision) }
+                    }
+                }
             }
+            if (!stopSucceeded) return@launch
             delay(800)
             startServer(server)
+        }
+    }
+
+    private fun friendlySupervisorMessage(rawOutput: String): String {
+        val out = rawOutput.trim()
+        return when {
+            out.contains("LOCK_BUSY", ignoreCase = true) ->
+                "Another server action is finishing on Termux. Please wait a few seconds and try again."
+            out.contains("SERVER_DIR_MISSING", ignoreCase = true) ->
+                "Server folder is missing on Termux. Please press Start to rebuild or check Files."
+            out.contains("INTERRUPTED_RESTORE_PENDING", ignoreCase = true) ->
+                "An interrupted backup restore must be recovered before starting this server."
+            out.contains("STALE_FENCING_TOKEN", ignoreCase = true) ->
+                "Another device recently controlled this server. Reconnect and try again."
+            out.isBlank() -> "No response from Termux supervisor."
+            else -> out
         }
     }
 
