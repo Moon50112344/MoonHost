@@ -297,6 +297,8 @@ fun MainScaffold(
                                 onRefreshPinggyTunnel = { viewModel.refreshTunnelStatus(activeServer) },
                                 onDetectPublicIp = { cb -> viewModel.detectPublicIp(cb) },
                                 onProbeMinecraft = viewModel::probeMinecraftReachability,
+                                onVerifyServerRunning = { host, port -> viewModel.verifyServerRunning(activeServer, host, port) },
+                                onCheckDns = viewModel::checkCustomDomainDns,
                                 onSendCommand = { viewModel.sendConsoleCommand(activeServer, it) },
                                 onStartConsoleStream = { viewModel.startConsoleStream(activeServer) },
                                 onStopConsoleStream = { viewModel.stopConsoleStream() },
@@ -313,6 +315,7 @@ fun MainScaffold(
                                 onUploadFile = { uri -> viewModel.uploadFileUri(activeServer, state.currentFileSubPath, uri) },
                                 onUploadFolder = { uri -> viewModel.uploadFolderTreeUri(activeServer, state.currentFileSubPath, uri) },
                                 onUploadZipExtract = { uri -> viewModel.uploadAndExtractZipUri(activeServer, state.currentFileSubPath, uri) },
+                                onLoadProperties = { viewModel.loadServerProperties(activeServer.id) },
                                 onSaveProperties = { viewModel.saveServerProperties(activeServer, it) },
                                 onFetchVersions = viewModel::fetchSoftwareVersions,
                                 onSwitchSoftwareVersion = { sw, ver, jarUrl, bkp ->

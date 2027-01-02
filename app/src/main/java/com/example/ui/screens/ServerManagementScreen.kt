@@ -134,6 +134,8 @@ fun ServerManagementScreen(
     onRefreshPinggyTunnel: () -> Unit = {},
     onDetectPublicIp: (((String) -> Unit) -> Unit),
     onProbeMinecraft: (String, Int) -> Unit,
+    onVerifyServerRunning: (String, Int) -> Unit = { _, _ -> },
+    onCheckDns: (String) -> Unit = {},
     onSendCommand: (String) -> Unit,
     onStartConsoleStream: () -> Unit,
     onStopConsoleStream: () -> Unit,
@@ -148,6 +150,7 @@ fun ServerManagementScreen(
     onUploadFile: (Uri) -> Unit = {},
     onUploadFolder: (Uri) -> Unit = {},
     onUploadZipExtract: (Uri) -> Unit = {},
+    onLoadProperties: () -> Unit = {},
     onSaveProperties: (String) -> Unit,
     onFetchVersions: (String) -> Unit = {},
     onSwitchSoftwareVersion: (String, String, String, Boolean) -> Unit = { _, _, _, _ -> },
@@ -167,6 +170,7 @@ fun ServerManagementScreen(
     val def = MinecraftSoftwareCatalog.definitionFor(server.software)
 
     LaunchedEffect(selectedTab, server.id) {
+        if (selectedTab == 1) onLoadProperties()
         if (selectedTab == 2) onStartConsoleStream() else onStopConsoleStream()
         if (selectedTab == 6) onRefreshFiles(state.currentFileSubPath)
     }
@@ -333,9 +337,16 @@ fun ServerManagementScreen(
                 onStopPinggyTunnel = onStopPinggyTunnel,
                 onRefreshPinggyTunnel = onRefreshPinggyTunnel,
                 onDetectPublicIp = onDetectPublicIp,
-                onProbeMinecraft = onProbeMinecraft
+                onProbeMinecraft = onProbeMinecraft,
+                onVerifyServerRunning = onVerifyServerRunning,
+                onCheckDns = onCheckDns
             )
-            1 -> ServerOptionsEditor(state.serverPropertiesText, onSaveProperties)
+            1 -> ServerOptionsEditor(
+                rawProperties = state.serverPropertiesText,
+                onSave = onSaveProperties,
+                serverId = server.id,
+                isSaving = state.isSavingProperties
+            )
             2 -> ProConsoleTab(
                 state = state,
                 onSendCommand = onSendCommand,
@@ -509,7 +520,9 @@ private fun AternosServerHomeTab(
     onStopPinggyTunnel: () -> Unit,
     onRefreshPinggyTunnel: () -> Unit,
     onDetectPublicIp: (((String) -> Unit) -> Unit),
-    onProbeMinecraft: (String, Int) -> Unit
+    onProbeMinecraft: (String, Int) -> Unit,
+    onVerifyServerRunning: (String, Int) -> Unit,
+    onCheckDns: (String) -> Unit
 ) {
     val lunar = LocalLunarColors.current
     val clipboard = LocalClipboardManager.current
@@ -667,14 +680,62 @@ private fun AternosServerHomeTab(
                 }
 
                 // Quick link directly into Console to see live colored [INFO]/[ERROR] logs
-                FrostedPillButton(
-                    text = tr("srv_open_console_logs"),
-                    leadingContent = {
-                        Icon(Icons.Rounded.Terminal, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                    },
-                    onClick = { onOpenTab(2) },
-                    testTag = "srv_open_console_button"
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    FrostedPillButton(
+                        text = tr("srv_open_console_logs"),
+                        leadingContent = {
+                            Icon(Icons.Rounded.Terminal, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                        },
+                        onClick = { onOpenTab(2) },
+                        modifier = Modifier.weight(1f),
+                        testTag = "srv_open_console_button"
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            val checkHost = netAddress.trim().ifBlank { "127.0.0.1" }
+                            val checkPort = netPortText.toIntOrNull() ?: server.serverPort.toInt()
+                            onVerifyServerRunning(checkHost, checkPort)
+                        },
+                        enabled = !state.isCheckingPort,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.heightIn(min = 50.dp).testTag("srv_verify_port_button")
+                    ) {
+                        if (state.isCheckingPort) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Text(tr("srv_check_port_btn"), maxLines = 1)
+                        }
+                    }
+                }
+
+                // Live `nc -zv` + SLP verification result badge
+                val nc = state.portCheckResult
+                if (nc != null) {
+                    val ncColor = if (nc.isOpen) lunar.online else MaterialTheme.colorScheme.error
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = ncColor.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, ncColor.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "${nc.toolUsed} -zv ${nc.host} ${nc.port}: ${if (nc.isOpen) tr("port_open") else tr("port_closed")}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                color = ncColor
+                            )
+                            Text(
+                                text = nc.rawOutput,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -750,20 +811,18 @@ private fun AternosServerHomeTab(
                     activeTunnelAddress = state.activeTunnelAddress,
                     onStartPinggyTunnel = onStartPinggyTunnel,
                     onStopPinggyTunnel = onStopPinggyTunnel,
-                    onRefreshPinggyTunnel = onRefreshPinggyTunnel
+                    onRefreshPinggyTunnel = onRefreshPinggyTunnel,
+                    dnsCheckResult = state.dnsCheckResult,
+                    isCheckingDns = state.isCheckingDns,
+                    onCheckDns = onCheckDns
                 )
                 if (!cnameError.isNullOrBlank()) {
                     Text(cnameError!!, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
                 }
-                val cnameRequiredMsg = tr("domain_cname_required_error")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     GradientPrimaryButton(
                         text = tr("save"),
                         onClick = {
-                            if (netMode == ServerNetworkMode.CUSTOM_DOMAIN && cnameTarget.isBlank()) {
-                                cnameError = cnameRequiredMsg
-                                return@GradientPrimaryButton
-                            }
                             cnameError = null
                             onSaveCnameTarget(cnameTarget.trim())
                             onSaveNetworkConfig(
@@ -780,7 +839,7 @@ private fun AternosServerHomeTab(
                         onClick = {
                             val host = netAddress.trim().ifBlank { state.activeConnection?.host ?: "127.0.0.1" }
                             val port = netPortText.toIntOrNull() ?: server.effectivePlayerPort()
-                            onProbeMinecraft(host, port)
+                            onVerifyServerRunning(host, port)
                         },
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.heightIn(min = 52.dp)

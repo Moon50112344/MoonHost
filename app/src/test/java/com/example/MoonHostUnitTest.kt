@@ -395,6 +395,80 @@ class MoonHostUnitTest {
         assertTrue(ZipSafety.PROTECTED_INTERNAL_NAMES.contains(".mh_op.lock"))
     }
 
+    @Test
+    fun freeNetworkCatalog_onlyContainsZeroAccountNoTokenServices() {
+        val presets = com.example.core.common.FreeNetworkCatalog.tunnelPresets
+        assertTrue(presets.isNotEmpty())
+        assertTrue(presets.all { !it.requiresAccountOrToken })
+        val ids = presets.map { it.id.lowercase() }
+        assertFalse(ids.any { it.contains("portwarp") || it.contains("portmap") || it.contains("tailscale") || it.contains("bore") })
+        assertTrue(com.example.core.common.FreeNetworkCatalog.domainPresets.isEmpty())
+    }
+
+    @Test
+    fun pinggyEndpointParser_stripsAnsiEscapeSequences() {
+        val ansi = "\u001B[32mAllocated port for you:\u001B[0m \u001B[1mtcp://xyz-10-20.a.pinggy.link:41234\u001B[0m\r\n"
+        val parsed = com.example.core.common.ConsoleLogParser.parsePinggyEndpoint(ansi)
+        assertNotNull(parsed)
+        assertEquals("xyz-10-20.a.pinggy.link", parsed!!.first)
+        assertEquals(41234, parsed.second)
+    }
+
+    @Test
+    fun customDomainDnsHelper_handlesRootAndSubdomainForTunnelAndDirectIp() {
+        assertEquals("moonsmp151.us.ci", com.example.core.network.CustomDomainDnsHelper.composeFullDomain("https://moonsmp151.us.ci/", false, "play"))
+        assertEquals("play.moonsmp151.us.ci", com.example.core.network.CustomDomainDnsHelper.composeFullDomain("moonsmp151.us.ci", true, "PLAY."))
+
+        val tunnelSub = com.example.core.network.CustomDomainDnsHelper.buildDnsRecords(
+            rootDomain = "moonsmp151.us.ci",
+            isSubdomain = true,
+            subdomainLabel = "play",
+            useTunnel = true,
+            tunnelEndpoint = "abc.a.pinggy.link:41234",
+            directIp = "",
+            localPort = 25565
+        )
+        assertTrue(tunnelSub.any { it.type == "CNAME" && it.name == "play" && it.value == "abc.a.pinggy.link" })
+        assertTrue(tunnelSub.any { it.type == "SRV" && it.name == "_minecraft._tcp.play" && it.port == 41234 && it.value == "abc.a.pinggy.link" })
+
+        val directRootDefaultPort = com.example.core.network.CustomDomainDnsHelper.buildDnsRecords(
+            rootDomain = "moonsmp151.us.ci",
+            isSubdomain = false,
+            subdomainLabel = "",
+            useTunnel = false,
+            tunnelEndpoint = "",
+            directIp = "203.0.113.10",
+            localPort = 25565
+        )
+        assertEquals(1, directRootDefaultPort.size)
+        assertEquals("A", directRootDefaultPort[0].type)
+        assertEquals("@", directRootDefaultPort[0].name)
+        assertEquals("203.0.113.10", directRootDefaultPort[0].value)
+
+        val directRootCustomPort = com.example.core.network.CustomDomainDnsHelper.buildDnsRecords(
+            rootDomain = "moonsmp151.us.ci",
+            isSubdomain = false,
+            subdomainLabel = "",
+            useTunnel = false,
+            tunnelEndpoint = "",
+            directIp = "203.0.113.10",
+            localPort = 25570
+        )
+        assertEquals(2, directRootCustomPort.size)
+        assertTrue(directRootCustomPort.any { it.type == "SRV" && it.name == "_minecraft._tcp" && it.port == 25570 })
+    }
+
+    @Test
+    fun spigotBukkit_isUnifiedAndAliasesResolve() {
+        val canonical = MinecraftSoftwareCatalog.definitionFor("SPIGOT_BUKKIT")
+        val spigotAlias = MinecraftSoftwareCatalog.definitionFor("SPIGOT")
+        val bukkitAlias = MinecraftSoftwareCatalog.definitionFor("CRAFTBUKKIT")
+        assertEquals("Spigot/Bukkit", canonical.displayName)
+        assertEquals("Spigot/Bukkit", spigotAlias.displayName)
+        assertEquals("Spigot/Bukkit", bukkitAlias.displayName)
+        assertTrue(MinecraftSoftwareCatalog.isAddonCompatible("SPIGOT_BUKKIT", AddonEcosystem.BUKKIT_PLUGIN))
+    }
+
     private fun assertThrowsUnsafe(block: () -> Unit) {
         var threw = false
         try {

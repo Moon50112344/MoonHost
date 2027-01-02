@@ -60,6 +60,14 @@ data class RemoteFileEntry(
     val modifiedEpochSec: Long
 )
 
+data class TermuxPortCheckResult(
+    val host: String,
+    val port: Int,
+    val isOpen: Boolean,
+    val toolUsed: String,
+    val rawOutput: String
+)
+
 sealed interface SshResult<out T> {
     data class Success<T>(val data: T) : SshResult<T>
     data class HostKeyPrompt(val decision: HostKeyDecision) : SshResult<Nothing>
@@ -545,20 +553,69 @@ class TermuxSshClient(private val prefsStore: LocalPreferencesStore) {
     }
 
     suspend fun writeTextFile(relativePathFromHome: String, content: String): SshResult<Unit> = withContext(Dispatchers.IO) {
+        val cleanRel = relativePathFromHome.trim().trimStart('/')
+        if (cleanRel.isEmpty() || cleanRel.contains("..")) {
+            return@withContext SshResult.Failure(MoonHostError.fromCode(MoonHostErrorCode.PERMISSION_DENIED, "Invalid target file path."))
+        }
+        val normalized = content.replace("\r\n", "\n").replace("\r", "\n")
+        val bytes = normalized.toByteArray(Charsets.UTF_8)
+        val parent = cleanRel.substringBeforeLast('/', "")
+        if (parent.isNotEmpty()) {
+            exec("mkdir -p \"${'$'}HOME/\"${Validators.shellQuote(parent)}", 10_000)
+        }
         val session = activeSession?.takeIf { it.isConnected }
-            ?: return@withContext SshResult.Failure(MoonHostError.fromCode(MoonHostErrorCode.SSH_CONNECTION_FAILED))
+            ?: return@withContext SshResult.Failure(MoonHostError.fromCode(MoonHostErrorCode.SSH_CONNECTION_FAILED, "SSH session not connected."))
+
+        // Primary: SFTP put
         var sftp: ChannelSftp? = null
-        try {
+        val sftpError: String? = try {
             sftp = session.openChannel("sftp") as ChannelSftp
             sftp.connect(10_000)
-            ByteArrayInputStream(content.toByteArray(Charsets.UTF_8)).use { stream ->
-                sftp.put(stream, relativePathFromHome)
+            ByteArrayInputStream(bytes).use { stream ->
+                sftp.put(stream, cleanRel)
             }
-            SshResult.Success(Unit)
+            null
         } catch (e: Exception) {
-            SshResult.Failure(MoonHostError.fromCode(MoonHostErrorCode.SSH_CONNECTION_FAILED, e.message))
+            e.message ?: "SFTP write error"
         } finally {
             runCatching { sftp?.disconnect() }
+        }
+        if (sftpError == null) {
+            return@withContext SshResult.Success(Unit)
+        }
+
+        // Fallback: safe base64 stdin pipe over exec channel (zero shell injection, handles special chars)
+        var channel: ChannelExec? = null
+        try {
+            val targetPath = "\"${'$'}HOME/\"${Validators.shellQuote(cleanRel)}"
+            channel = session.openChannel("exec") as ChannelExec
+            val tmpPath = "\"${'$'}HOME/\"${Validators.shellQuote("$cleanRel.mh_tmp")}"
+            channel.setCommand("base64 -d > $tmpPath && mv -f $tmpPath $targetPath && echo WRITE_OK")
+            val out = ByteArrayOutputStream()
+            val err = ByteArrayOutputStream()
+            val stdin = channel.outputStream
+            channel.setOutputStream(out)
+            channel.setErrStream(err)
+            channel.connect(10_000)
+            val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+            stdin.write(b64.toByteArray(Charsets.US_ASCII))
+            stdin.flush()
+            stdin.close()
+            val deadline = System.currentTimeMillis() + 15_000L
+            while (!channel.isClosed && System.currentTimeMillis() < deadline) {
+                Thread.sleep(40)
+            }
+            val stdout = out.toString(Charsets.UTF_8.name())
+            if (stdout.contains("WRITE_OK")) {
+                SshResult.Success(Unit)
+            } else {
+                val stderr = err.toString(Charsets.UTF_8.name()).ifBlank { sftpError }
+                SshResult.Failure(MoonHostError.fromCode(MoonHostErrorCode.SSH_CONNECTION_FAILED, "Failed to write file: $stderr"))
+            }
+        } catch (e: Exception) {
+            SshResult.Failure(MoonHostError.fromCode(MoonHostErrorCode.SSH_CONNECTION_FAILED, e.message ?: sftpError))
+        } finally {
+            runCatching { channel?.disconnect() }
         }
     }
 
@@ -611,19 +668,37 @@ class TermuxSshClient(private val prefsStore: LocalPreferencesStore) {
         val urlQ = Validators.shellQuote(cleanUrl)
         val verQ = Validators.shellQuote(mcVersion.trim())
         val cmd = when (softwareId.uppercase()) {
-            "SPIGOT", "CRAFTBUKKIT" -> {
-                val targetFlag = if (softwareId.equals("CRAFTBUKKIT", true)) "--compile craftbukkit" else "--compile spigot"
+            "SPIGOT_BUKKIT", "SPIGOT", "CRAFTBUKKIT", "BUKKIT" -> {
+                val compileCraftBukkit = softwareId.equals("CRAFTBUKKIT", true)
+                val targetFlag = if (compileCraftBukkit) "--compile craftbukkit" else "--compile spigot"
+                val jarGlob = if (compileCraftBukkit) "craftbukkit-*.jar" else "spigot-*.jar"
                 """
+                    export DEBIAN_FRONTEND=noninteractive
+                    BT_MISSING=""
+                    command -v git >/dev/null 2>&1 || BT_MISSING="${'$'}BT_MISSING git"
+                    command -v curl >/dev/null 2>&1 || BT_MISSING="${'$'}BT_MISSING curl"
+                    command -v patch >/dev/null 2>&1 || BT_MISSING="${'$'}BT_MISSING patch"
+                    command -v bash >/dev/null 2>&1 || BT_MISSING="${'$'}BT_MISSING bash"
+                    command -v tar >/dev/null 2>&1 || BT_MISSING="${'$'}BT_MISSING tar"
+                    command -v java >/dev/null 2>&1 || BT_MISSING="${'$'}BT_MISSING openjdk-21"
+                    if [ -n "${'$'}BT_MISSING" ]; then
+                      pkg install -y ${'$'}BT_MISSING || (pkg update -y && pkg install -y ${'$'}BT_MISSING) || (pkg install -y $(echo "${'$'}BT_MISSING" | sed 's/openjdk-21/openjdk-17/g') || true)
+                    fi
                     mkdir -p "${'$'}HOME/MoonHost/servers/"$dirQ && \
                     mkdir -p "${'$'}HOME/MoonHost/temp/bt_"$dirQ && \
                     cd "${'$'}HOME/MoonHost/temp/bt_"$dirQ && \
+                    git config --global --unset core.autocrlf 2>/dev/null || true && \
                     curl -fsSL -o BuildTools.jar $urlQ && \
-                    java -jar BuildTools.jar --rev $verQ $targetFlag && \
-                    cp -f ${if (softwareId.equals("CRAFTBUKKIT", true)) "craftbukkit-*.jar" else "spigot-*.jar"} "${'$'}HOME/MoonHost/servers/"$dirQ/server.jar && \
+                    java -Xmx1536M -jar BuildTools.jar --rev $verQ $targetFlag && \
+                    BUILT_JAR=$(ls -1t $jarGlob 2>/dev/null | head -n1 || true) && \
+                    [ -n "${'$'}BUILT_JAR" ] && \
+                    cp -f "${'$'}BUILT_JAR" "${'$'}HOME/MoonHost/servers/"$dirQ/server.jar && \
                     echo "SINGLE_JAR_OK"
                 """.trimIndent()
             }
             "FORGE", "NEOFORGE" -> """
+                export DEBIAN_FRONTEND=noninteractive
+                (command -v curl >/dev/null 2>&1 && command -v java >/dev/null 2>&1) || pkg install -y curl openjdk-21 || (pkg update -y && pkg install -y curl openjdk-17)
                 mkdir -p "${'$'}HOME/MoonHost/servers/"$dirQ && \
                 cd "${'$'}HOME/MoonHost/servers/"$dirQ && \
                 curl -fsSL -o installer.jar $urlQ && \
@@ -631,6 +706,8 @@ class TermuxSshClient(private val prefsStore: LocalPreferencesStore) {
                 echo "SINGLE_JAR_OK"
             """.trimIndent()
             "QUILT" -> """
+                export DEBIAN_FRONTEND=noninteractive
+                (command -v curl >/dev/null 2>&1 && command -v java >/dev/null 2>&1) || pkg install -y curl openjdk-21 || (pkg update -y && pkg install -y curl openjdk-17)
                 mkdir -p "${'$'}HOME/MoonHost/servers/"$dirQ && \
                 cd "${'$'}HOME/MoonHost/servers/"$dirQ && \
                 curl -fsSL -o quilt-installer.jar $urlQ && \
@@ -638,6 +715,8 @@ class TermuxSshClient(private val prefsStore: LocalPreferencesStore) {
                 echo "SINGLE_JAR_OK"
             """.trimIndent()
             else -> """
+                export DEBIAN_FRONTEND=noninteractive
+                command -v curl >/dev/null 2>&1 || pkg install -y curl || (pkg update -y && pkg install -y curl)
                 mkdir -p "${'$'}HOME/MoonHost/servers/"$dirQ && \
                 cd "${'$'}HOME/MoonHost/servers/"$dirQ && \
                 curl -fsSL -o server.jar.part $urlQ && \
@@ -646,7 +725,7 @@ class TermuxSshClient(private val prefsStore: LocalPreferencesStore) {
                 echo "SINGLE_JAR_OK"
             """.trimIndent()
         }
-        return exec(cmd, timeoutMs = 180_000)
+        return exec(cmd, timeoutMs = 420_000)
     }
 
     /**
@@ -712,9 +791,19 @@ class TermuxSshClient(private val prefsStore: LocalPreferencesStore) {
      * Checks and automatically installs missing Termux packages strictly WITHOUT root
      * (pkg operates inside $PREFIX only — zero su/sudo commands).
      */
-    suspend fun ensureNonRootPrerequisites(javaMajor: Int): SshResult<String> {
+    suspend fun ensureNonRootPrerequisites(
+        javaMajor: Int,
+        includeBuildTools: Boolean = false
+    ): SshResult<String> {
         val javaPkg = if (javaMajor >= 21) "openjdk-21" else "openjdk-17"
+        val extraBuildToolsCheck = if (includeBuildTools) {
+            """
+            command -v patch >/dev/null 2>&1 || MISSING="${'$'}MISSING patch"
+            command -v bash >/dev/null 2>&1 || MISSING="${'$'}MISSING bash"
+            """.trimIndent()
+        } else ""
         val cmd = """
+            export DEBIAN_FRONTEND=noninteractive
             MISSING=""
             command -v tmux >/dev/null 2>&1 || MISSING="${'$'}MISSING tmux"
             command -v flock >/dev/null 2>&1 || MISSING="${'$'}MISSING util-linux"
@@ -722,23 +811,85 @@ class TermuxSshClient(private val prefsStore: LocalPreferencesStore) {
             command -v tar >/dev/null 2>&1 || MISSING="${'$'}MISSING tar"
             command -v gzip >/dev/null 2>&1 || MISSING="${'$'}MISSING gzip"
             command -v unzip >/dev/null 2>&1 || MISSING="${'$'}MISSING unzip"
+            command -v git >/dev/null 2>&1 || MISSING="${'$'}MISSING git"
+            command -v nc >/dev/null 2>&1 || MISSING="${'$'}MISSING netcat-openbsd"
+            command -v pgrep >/dev/null 2>&1 || MISSING="${'$'}MISSING procps"
             command -v ssh >/dev/null 2>&1 || MISSING="${'$'}MISSING openssh"
+            $extraBuildToolsCheck
             if ! command -v java >/dev/null 2>&1; then
               MISSING="${'$'}MISSING $javaPkg"
             fi
             if [ -n "${'$'}MISSING" ]; then
               echo "INSTALLING:${'$'}MISSING"
               if ! pkg install -y ${'$'}MISSING; then
-                # Fallback to openjdk-17 if requested Java package is unavailable on this Termux repo
-                CLEAN_MISSING=$(echo "${'$'}MISSING" | sed 's/openjdk-21/openjdk-17/g')
-                pkg install -y ${'$'}CLEAN_MISSING || true
+                pkg update -y || true
+                if ! pkg install -y ${'$'}MISSING; then
+                  CLEAN_MISSING=$(echo "${'$'}MISSING" | sed 's/openjdk-21/openjdk-17/g')
+                  pkg install -y ${'$'}CLEAN_MISSING || true
+                fi
               fi
               echo "PREREQS_INSTALLED:${'$'}MISSING"
             else
               echo "PREREQS_OK"
             fi
         """.trimIndent()
-        return exec(cmd, timeoutMs = 180_000)
+        return exec(cmd, timeoutMs = 240_000)
+    }
+
+    /**
+     * Checks whether a Minecraft server TCP port is actually listening/reachable from Termux
+     * using `nc -zv -w 3 <host> <port>` (auto-installing netcat-openbsd non-root if missing,
+     * with a python3 TCP fallback).
+     */
+    suspend fun checkPortWithNc(host: String, port: Int): SshResult<TermuxPortCheckResult> {
+        val cleanHost = host.trim().ifBlank { "127.0.0.1" }
+        val safePort = port.coerceIn(1, 65535)
+        if (!Validators.isValidPublicHost(cleanHost)) {
+            return SshResult.Failure(MoonHostError.fromCode(MoonHostErrorCode.NETWORK_ERROR, "Invalid host for port check."))
+        }
+        val hostQ = Validators.shellQuote(cleanHost)
+        val cmd = """
+            export DEBIAN_FRONTEND=noninteractive
+            if ! command -v nc >/dev/null 2>&1; then
+              pkg install -y netcat-openbsd >/dev/null 2>&1 || true
+            fi
+            if command -v nc >/dev/null 2>&1; then
+              OUT=$(nc -zv -w 3 $hostQ $safePort 2>&1)
+              RC=$?
+              echo "TOOL:nc"
+              echo "RC:${'$'}RC"
+              echo "${'$'}OUT"
+            elif command -v python3 >/dev/null 2>&1; then
+              OUT=$(python3 -c "import socket,sys; s=socket.socket(); s.settimeout(3); rc=s.connect_ex((sys.argv[1], int(sys.argv[2]))); s.close(); print('open' if rc==0 else 'closed'); sys.exit(0 if rc==0 else 1)" $hostQ $safePort 2>&1)
+              RC=$?
+              echo "TOOL:python3"
+              echo "RC:${'$'}RC"
+              echo "${'$'}OUT"
+            else
+              echo "TOOL:sh"
+              echo "RC:2"
+              echo "nc is not available and netcat-openbsd could not be installed."
+            fi
+        """.trimIndent()
+        return when (val res = exec(cmd, timeoutMs = 20_000)) {
+            is SshResult.Success -> {
+                val lines = res.data.lines()
+                val tool = lines.firstOrNull { it.startsWith("TOOL:") }?.removePrefix("TOOL:")?.trim().orEmpty().ifBlank { "nc" }
+                val rc = lines.firstOrNull { it.startsWith("RC:") }?.removePrefix("RC:")?.trim()?.toIntOrNull() ?: 1
+                val detail = lines.filterNot { it.startsWith("TOOL:") || it.startsWith("RC:") }.joinToString(" ").trim()
+                SshResult.Success(
+                    TermuxPortCheckResult(
+                        host = cleanHost,
+                        port = safePort,
+                        isOpen = rc == 0,
+                        toolUsed = tool,
+                        rawOutput = detail.ifBlank { if (rc == 0) "Port $safePort open" else "Port $safePort closed" }
+                    )
+                )
+            }
+            is SshResult.Failure -> res
+            is SshResult.HostKeyPrompt -> res
+        }
     }
 
     /**
@@ -901,7 +1052,8 @@ class TermuxSshClient(private val prefsStore: LocalPreferencesStore) {
         val sessQ = Validators.shellQuote(sess)
         val logQ = Validators.shellQuote("tunnel_${serverId}.log")
         val cmd = """
-            (command -v ssh >/dev/null 2>&1 && command -v tmux >/dev/null 2>&1) || pkg install -y openssh tmux
+            export DEBIAN_FRONTEND=noninteractive
+            (command -v ssh >/dev/null 2>&1 && command -v tmux >/dev/null 2>&1) || pkg install -y openssh tmux || (pkg update -y && pkg install -y openssh tmux)
             mkdir -p "${'$'}HOME/MoonHost/logs" && \
             LOG="${'$'}HOME/MoonHost/logs/"$logQ && \
             tmux kill-session -t $sessQ 2>/dev/null || true && \
@@ -910,7 +1062,7 @@ class TermuxSshClient(private val prefsStore: LocalPreferencesStore) {
             sleep 4 && \
             cat "${'$'}LOG" 2>/dev/null || echo "TUNNEL_STARTED"
         """.trimIndent()
-        return exec(cmd, 30_000)
+        return exec(cmd, 35_000)
     }
 
     suspend fun stopPinggyTunnel(serverId: String): SshResult<String> {

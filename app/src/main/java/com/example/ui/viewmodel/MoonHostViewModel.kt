@@ -34,6 +34,8 @@ import com.example.core.data.SyncMode
 import com.example.core.data.TermuxConnectionProfile
 import com.example.core.data.UserProfile
 import com.example.core.network.AddonResolveResult
+import com.example.core.network.CustomDomainDnsHelper
+import com.example.core.network.DnsCheckResult
 import com.example.core.network.MinecraftSlpClient
 import com.example.core.network.MinecraftSoftwareCatalog
 import com.example.core.network.ModPluginResolver
@@ -50,6 +52,7 @@ import com.example.core.ssh.HardwareMetrics
 import com.example.core.ssh.HostKeyDecision
 import com.example.core.ssh.RemoteFileEntry
 import com.example.core.ssh.SshResult
+import com.example.core.ssh.TermuxPortCheckResult
 import com.example.core.ssh.TermuxSshClient
 import com.example.service.TransferForegroundService
 import com.google.firebase.Firebase
@@ -131,6 +134,11 @@ data class MoonHostUiState(
     val currentFileSubPath: String = "",
     val remoteBackups: List<RemoteFileEntry> = emptyList(),
     val serverPropertiesText: String = "",
+    val isSavingProperties: Boolean = false,
+    val portCheckResult: TermuxPortCheckResult? = null,
+    val isCheckingPort: Boolean = false,
+    val dnsCheckResult: DnsCheckResult? = null,
+    val isCheckingDns: Boolean = false,
     val softwareVersions: List<SoftwareVersionOption> = emptyList(),
     val isFetchingVersions: Boolean = false,
     val resolvedAddons: List<ResolvedAddonFile> = emptyList(),
@@ -624,11 +632,83 @@ class MoonHostViewModel(
         }
     }
 
-    // ---- Real Minecraft Server List Ping (separate from SSH channel) ----
+    // ---- Real Minecraft Server List Ping + Termux `nc -zv` port check ----
     fun probeMinecraftReachability(host: String, port: Int = 25565) {
         viewModelScope.launch {
+            _uiState.update { it.copy(isCheckingPort = true) }
             val result = MinecraftSlpClient.ping(host, port, timeoutMs = 4_500)
-            _uiState.update { it.copy(slpStatus = result) }
+            _uiState.update { it.copy(slpStatus = result, isCheckingPort = false) }
+        }
+    }
+
+    fun verifyServerRunning(server: ServerMetadata, targetHost: String = "", targetPort: Int = 0) {
+        val cleanHost = targetHost.trim().ifBlank { "127.0.0.1" }
+        val safePort = if (targetPort in 1..65535) targetPort else server.serverPort.toInt().coerceIn(1, 65535)
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCheckingPort = true, error = null) }
+            appendConsoleEvent(ConsoleLevel.INFO, "Checking server port: nc -zv -w 3 $cleanHost $safePort ...")
+            var ncResult: TermuxPortCheckResult? = null
+            if (sshClient.isConnected) {
+                when (val res = sshClient.checkPortWithNc(cleanHost, safePort)) {
+                    is SshResult.Success -> {
+                        ncResult = res.data
+                        appendConsoleEvent(
+                            if (res.data.isOpen) ConsoleLevel.SUCCESS else ConsoleLevel.WARN,
+                            "[${res.data.toolUsed}] ${res.data.host}:${res.data.port} -> ${if (res.data.isOpen) "OPEN" else "CLOSED"} (${res.data.rawOutput})"
+                        )
+                    }
+                    is SshResult.Failure -> {
+                        appendConsoleEvent(ConsoleLevel.WARN, "Termux nc check warning: ${res.error.description}")
+                    }
+                    else -> Unit
+                }
+            }
+            val phoneHost = if (cleanHost == "127.0.0.1") {
+                stateOrActiveHost()
+            } else cleanHost
+            val slp = MinecraftSlpClient.ping(phoneHost, safePort, timeoutMs = 4_500)
+            val slpLabel = when (slp) {
+                is SlpResult.VerifiedMinecraft -> "Minecraft ONLINE (${slp.versionName}, ${slp.onlinePlayers}/${slp.maxPlayers}, ${slp.latencyMs}ms)"
+                is SlpResult.ProtocolError -> "TCP open (not Minecraft SLP: ${slp.reason})"
+                is SlpResult.Timeout -> "Timeout from phone ($phoneHost:$safePort)"
+                is SlpResult.Offline -> "Closed/offline from phone ($phoneHost:$safePort)"
+                is SlpResult.Unverified -> slp.reason
+            }
+            appendConsoleEvent(
+                if (slp is SlpResult.VerifiedMinecraft || ncResult?.isOpen == true) ConsoleLevel.SUCCESS else ConsoleLevel.WARN,
+                "Reachability check: $slpLabel"
+            )
+            _uiState.update {
+                it.copy(
+                    isCheckingPort = false,
+                    portCheckResult = ncResult,
+                    slpStatus = slp,
+                    statusBanner = if (ncResult != null) {
+                        "${ncResult.host}:${ncResult.port} ${if (ncResult.isOpen) "OPEN" else "CLOSED"} (${ncResult.toolUsed}) • $slpLabel"
+                    } else slpLabel
+                )
+            }
+        }
+    }
+
+    private fun stateOrActiveHost(): String =
+        _uiState.value.activeConnection?.host?.trim().orEmpty().ifBlank { "127.0.0.1" }
+
+    fun checkCustomDomainDns(fullDomain: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCheckingDns = true, dnsCheckResult = null) }
+            val result = CustomDomainDnsHelper.checkDnsOverHttps(fullDomain)
+            _uiState.update {
+                it.copy(
+                    isCheckingDns = false,
+                    dnsCheckResult = result,
+                    statusBanner = when (result) {
+                        is DnsCheckResult.Found -> "DNS found for ${result.domain} (SRV=${result.srvAnswers.size}, A=${result.aAnswers.size}, CNAME=${result.cnameAnswers.size})"
+                        is DnsCheckResult.NotConfigured -> "No DNS records yet for ${result.domain}."
+                        is DnsCheckResult.Error -> "DNS check error: ${result.message}"
+                    }
+                )
+            }
         }
     }
 
@@ -1046,9 +1126,13 @@ class MoonHostViewModel(
 
         viewModelScope.launch {
             setServerPhase(server.id, ServerRuntimePhase.CHECKING, "Checking Termux packages & server files (no root)...")
-            appendConsoleEvent(ConsoleLevel.INFO, "Checking Termux prerequisites (tmux, flock, curl, unzip, ssh, Java ${server.javaMajor}) — non-root mode...")
+            val needsBuildTools = server.software.uppercase() in setOf("SPIGOT_BUKKIT", "SPIGOT", "CRAFTBUKKIT", "BUKKIT")
+            appendConsoleEvent(
+                ConsoleLevel.INFO,
+                "Checking Termux prerequisites (tmux, flock, curl, unzip, git, nc, ssh, Java ${server.javaMajor}) — non-root mode..."
+            )
 
-            when (val preRes = sshClient.ensureNonRootPrerequisites(server.javaMajor.toInt())) {
+            when (val preRes = sshClient.ensureNonRootPrerequisites(server.javaMajor.toInt(), includeBuildTools = needsBuildTools)) {
                 is SshResult.Success -> {
                     if (preRes.data.contains("PREREQS_INSTALLED:")) {
                         appendConsoleEvent(ConsoleLevel.SUCCESS, "Auto-installed missing Termux packages: ${preRes.data.substringAfter("PREREQS_INSTALLED:").trim()}")
@@ -1421,16 +1505,27 @@ class MoonHostViewModel(
             appendConsoleEvent(ConsoleLevel.INFO, "Starting Pinggy free TCP tunnel: ${FreeNetworkCatalog.pinggyCommand(port)}", source = "Tunnel")
             when (val res = sshClient.startPinggyTunnel(server.directoryName, port)) {
                 is SshResult.Success -> {
-                    val parsed = ConsoleLogParser.parsePinggyEndpoint(res.data)
+                    var parsed = ConsoleLogParser.parsePinggyEndpoint(res.data)
+                    if (parsed == null) {
+                        appendConsoleEvent(ConsoleLevel.INFO, "Waiting for free.pinggy.io:443 to assign TCP address...", source = "Tunnel")
+                        for (attempt in 1..6) {
+                            delay(1500)
+                            val poll = sshClient.fetchTunnelLog(server.directoryName)
+                            if (poll is SshResult.Success) {
+                                parsed = ConsoleLogParser.parsePinggyEndpoint(poll.data)
+                                if (parsed != null) break
+                            }
+                        }
+                    }
                     if (parsed != null) {
                         val endpoint = "${parsed.first}:${parsed.second}"
-                        appendConsoleEvent(ConsoleLevel.SUCCESS, "Pinggy tunnel LIVE: $endpoint (free, rotates every ~60 min).", source = "Tunnel")
+                        appendConsoleEvent(ConsoleLevel.SUCCESS, "Pinggy tunnel LIVE: $endpoint (no account/token, rotates ~60m).", source = "Tunnel")
                         _uiState.update {
                             it.copy(
                                 isTunnelBusy = false,
                                 isTunnelRunning = true,
                                 activeTunnelAddress = endpoint,
-                                statusBanner = "Pinggy live: $endpoint"
+                                statusBanner = "Pinggy LIVE: $endpoint"
                             )
                         }
                         repository.updateServerNetworkConfig(
@@ -1438,13 +1533,12 @@ class MoonHostViewModel(
                             networkMode = ServerNetworkMode.PUBLIC_EXTERNAL_IP,
                             publicAddress = parsed.first,
                             publicPort = parsed.second,
-                            externalRelayNote = "Pinggy free.pinggy.io:443 (auto-rotates ~60m)"
+                            externalRelayNote = "Pinggy free.pinggy.io:443 (no account/token)"
                         )
                     } else {
-                        appendConsoleEvent(ConsoleLevel.WARN, "Tunnel started — waiting for Pinggy address. Output: ${res.data.take(240)}", source = "Tunnel")
+                        val cleanOut = ConsoleLogParser.stripAnsi(res.data).trim().take(240)
+                        appendConsoleEvent(ConsoleLevel.WARN, "Tunnel started — address not printed yet. Output: $cleanOut", source = "Tunnel")
                         _uiState.update { it.copy(isTunnelBusy = false, isTunnelRunning = true, statusBanner = "Tunnel launched. Tap Refresh to read address.") }
-                        delay(2500)
-                        refreshTunnelStatus(server)
                     }
                 }
                 is SshResult.Failure -> {
@@ -1514,17 +1608,38 @@ class MoonHostViewModel(
     }
 
     fun saveServerProperties(server: ServerMetadata, newContent: String) {
+        if (!sshClient.isConnected) {
+            val msg = "Connect Termux SSH first before saving server.properties."
+            appendConsoleEvent(ConsoleLevel.ERROR, msg)
+            _uiState.update { it.copy(error = MoonHostError.fromCode(MoonHostErrorCode.SSH_CONNECTION_FAILED, msg)) }
+            return
+        }
+        val normalized = newContent.replace("\r\n", "\n").replace("\r", "\n")
+        val targetPath = "MoonHost/servers/${server.directoryName}/server.properties"
         viewModelScope.launch {
-            when (val res = sshClient.writeTextFile("MoonHost/servers/${server.directoryName}/server.properties", newContent)) {
+            _uiState.update { it.copy(isSavingProperties = true, error = null) }
+            when (val res = sshClient.writeTextFile(targetPath, normalized)) {
                 is SshResult.Success -> {
-                    appendConsoleEvent(ConsoleLevel.SUCCESS, "Saved server.properties for '${server.name}'.")
-                    _uiState.update { it.copy(serverPropertiesText = newContent, statusBanner = "server.properties saved.") }
+                    val verifyRes = sshClient.readTextFile(targetPath)
+                    val finalContent = if (verifyRes is SshResult.Success) {
+                        verifyRes.data.replace("\r\n", "\n").replace("\r", "\n")
+                    } else normalized
+                    appendConsoleEvent(ConsoleLevel.SUCCESS, "Saved server.properties (${finalContent.toByteArray(Charsets.UTF_8).size} bytes) for '${server.name}'.")
+                    _uiState.update {
+                        it.copy(
+                            isSavingProperties = false,
+                            serverPropertiesText = finalContent,
+                            statusBanner = "server.properties saved (${finalContent.toByteArray(Charsets.UTF_8).size} bytes)."
+                        )
+                    }
                 }
                 is SshResult.Failure -> {
                     appendConsoleEvent(ConsoleLevel.ERROR, "Failed saving server.properties: ${res.error.description}")
-                    _uiState.update { it.copy(error = res.error) }
+                    _uiState.update { it.copy(isSavingProperties = false, error = res.error) }
                 }
-                else -> Unit
+                is SshResult.HostKeyPrompt -> {
+                    _uiState.update { it.copy(isSavingProperties = false, pendingHostKeyPrompt = res.decision) }
+                }
             }
         }
     }

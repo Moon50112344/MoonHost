@@ -16,8 +16,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
@@ -52,14 +55,19 @@ import androidx.compose.ui.unit.dp
 import com.example.core.common.FreeNetworkCatalog
 import com.example.core.common.tr
 import com.example.core.data.ServerNetworkMode
+import com.example.core.network.CustomDomainDnsHelper
+import com.example.core.network.DnsCheckResult
+import com.example.core.network.GeneratedDnsRecord
 import com.example.core.network.NetworkClassifier
 import com.example.ui.theme.LocalLunarColors
 
 /**
  * Reusable Sky-Lunar Glass network connectivity selector supporting:
  * - LAN IP (local Wi-Fi)
- * - Public IP: Device Public IP OR Free External Tunnel (Pinggy free.pinggy.io:443 one-tap on Termux, Portwarp, Portmap.io, Tailscale)
- * - Custom Domain: Required CNAME target + auto-generated _minecraft._tcp SRV record + free subdomain presets (ClouDNS, DuckDNS, FreeDNS)
+ * - Public IP: Device Public IP OR strictly ZERO-ACCOUNT, ZERO-TOKEN TCP Tunnel (Pinggy free.pinggy.io:443)
+ * - Custom Domain: Root domain or Subdomain ([sub].moonsmp151.us.ci) wizard with
+ *   App -> Termux -> Tunnel -> Domain pipeline, copyable A / CNAME / SRV DNS records,
+ *   and real Google DoH DNS verification.
  */
 @Composable
 fun NetworkModeEditor(
@@ -81,16 +89,23 @@ fun NetworkModeEditor(
     onStartPinggyTunnel: (() -> Unit)? = null,
     onStopPinggyTunnel: (() -> Unit)? = null,
     onRefreshPinggyTunnel: (() -> Unit)? = null,
+    dnsCheckResult: DnsCheckResult? = null,
+    isCheckingDns: Boolean = false,
+    onCheckDns: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val lunar = LocalLunarColors.current
     val clipboard = LocalClipboardManager.current
     val isPublicGroup = mode == ServerNetworkMode.PUBLIC_DEVICE_IP || mode == ServerNetworkMode.PUBLIC_EXTERNAL_IP
-    var selectedTunnelId by remember { mutableStateOf("pinggy") }
     val localPort = portText.toIntOrNull()?.coerceIn(1, 65535) ?: 25565
 
+    // Custom domain state (root vs subdomain, tunnel vs direct IP)
+    var domainIsSubdomain by remember { mutableStateOf(false) }
+    var subdomainLabel by remember { mutableStateOf("play") }
+    var domainUseTunnel by remember { mutableStateOf(true) }
+
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        // Primary 3-way selector: LAN IP | Free Public/Domain (Zero Setup) | Custom Domain
+        // Primary 3-way selector: LAN IP | Public IP (No Account) | Custom Domain
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -117,7 +132,7 @@ fun NetworkModeEditor(
             )
         }
 
-        // Public IP / Free Auto-URL 2-mode sub-selector
+        // Public IP 2-mode sub-selector
         if (isPublicGroup) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -176,7 +191,7 @@ fun NetworkModeEditor(
                     text = when (mode) {
                         ServerNetworkMode.LAN_IP -> tr("net_hint_lan")
                         ServerNetworkMode.PUBLIC_DEVICE_IP -> tr("net_hint_public_device")
-                        ServerNetworkMode.PUBLIC_EXTERNAL_IP -> tr("net_hint_public_external")
+                        ServerNetworkMode.PUBLIC_EXTERNAL_IP -> tr("net_hint_zero_account_tunnel")
                         ServerNetworkMode.CUSTOM_DOMAIN -> tr("net_hint_domain")
                     },
                     style = MaterialTheme.typography.bodySmall,
@@ -185,149 +200,41 @@ fun NetworkModeEditor(
             }
         }
 
-        // FREE PUBLIC TUNNELS (Pinggy free.pinggy.io:443 & alternatives — zero token/password/account!)
+        // STRICTLY ZERO-ACCOUNT / ZERO-TOKEN PUBLIC TCP TUNNEL (Pinggy free.pinggy.io:443)
         if (mode == ServerNetworkMode.PUBLIC_EXTERNAL_IP) {
-            Text(
-                tr("tunnel_presets_title"),
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Bold
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FreeNetworkCatalog.tunnelPresets.forEach { preset ->
-                    val selected = selectedTunnelId == preset.id
-                    Surface(
-                        onClick = { selectedTunnelId = preset.id },
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (selected) MaterialTheme.colorScheme.primary else lunar.fieldSurface,
-                        border = if (selected) null else BorderStroke(1.dp, lunar.cardBorder),
-                        modifier = Modifier.heightIn(min = 44.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                            Text(
-                                text = preset.name,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
-            }
-
-            val preset = FreeNetworkCatalog.tunnelPresets.firstOrNull { it.id == selectedTunnelId }
-                ?: FreeNetworkCatalog.tunnelPresets.first()
+            val preset = FreeNetworkCatalog.tunnelPresets.first()
             val resolvedCmd = preset.commandTemplate.replace("{PORT}", localPort.toString())
+            PinggyTunnelCard(
+                presetName = preset.name,
+                hostPort = preset.hostPort,
+                command = resolvedCmd,
+                isTunnelRunning = isTunnelRunning,
+                isTunnelBusy = isTunnelBusy,
+                activeTunnelAddress = activeTunnelAddress,
+                onCopy = { clipboard.setText(AnnotatedString(it)) },
+                onStartPinggyTunnel = onStartPinggyTunnel,
+                onStopPinggyTunnel = onStopPinggyTunnel,
+                onRefreshPinggyTunnel = onRefreshPinggyTunnel
+            )
 
+            // Honest verification badge explaining removed account-based services
             Surface(
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = lunar.fieldSurface,
                 border = BorderStroke(1.dp, lunar.cardBorder),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(preset.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            Text(preset.hostPort, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, fontFamily = FontFamily.Monospace)
-                        }
-                        IconButton(onClick = { clipboard.setText(AnnotatedString(resolvedCmd)) }) {
-                            Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy tunnel command", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                        }
-                    }
-                    Text(tr(preset.noteKey), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, lunar.cardBorder),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = resolvedCmd,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = FontFamily.Monospace,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(10.dp)
-                        )
-                    }
-
-                    // One-tap real Termux launch for free.pinggy.io:443
-                    if (preset.supportsOneTapTermux && onStartPinggyTunnel != null && onStopPinggyTunnel != null) {
-                        if (activeTunnelAddress.isNotBlank()) {
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = lunar.online.copy(alpha = 0.14f),
-                                border = BorderStroke(1.dp, lunar.online.copy(alpha = 0.35f)),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(tr("tunnel_live_label"), style = MaterialTheme.typography.labelSmall, color = lunar.online, fontWeight = FontWeight.Bold)
-                                        Text(activeTunnelAddress, style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
-                                    }
-                                    IconButton(onClick = { clipboard.setText(AnnotatedString(activeTunnelAddress)) }) {
-                                        Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy live address", tint = lunar.online, modifier = Modifier.size(18.dp))
-                                    }
-                                }
-                            }
-                        }
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            if (isTunnelRunning) {
-                                Button(
-                                    onClick = onStopPinggyTunnel,
-                                    enabled = !isTunnelBusy,
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("stop_pinggy_button")
-                                ) {
-                                    if (isTunnelBusy) CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
-                                    else {
-                                        Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(tr("tunnel_stop_pinggy"), fontWeight = FontWeight.Bold)
-                                    }
-                                }
-                                if (onRefreshPinggyTunnel != null) {
-                                    OutlinedButton(
-                                        onClick = onRefreshPinggyTunnel,
-                                        shape = RoundedCornerShape(14.dp),
-                                        modifier = Modifier.heightIn(min = 48.dp)
-                                    ) {
-                                        Icon(Icons.Rounded.Refresh, contentDescription = tr("refresh"), modifier = Modifier.size(18.dp))
-                                    }
-                                }
-                            } else {
-                                Button(
-                                    onClick = onStartPinggyTunnel,
-                                    enabled = !isTunnelBusy,
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = lunar.online),
-                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("start_pinggy_button")
-                                ) {
-                                    if (isTunnelBusy) CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
-                                    else {
-                                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(tr("tunnel_start_pinggy"), fontWeight = FontWeight.Bold)
-                                    }
-                                }
-                            }
-                        }
-                    }
+                Row(
+                    modifier = Modifier.padding(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Icon(Icons.Rounded.Info, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = tr("tunnel_verified_no_account_note"),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }
@@ -335,12 +242,18 @@ fun NetworkModeEditor(
         // Address & Port fields
         FrostedTextField(
             value = address,
-            onValueChange = onAddressChange,
+            onValueChange = { next ->
+                if (mode == ServerNetworkMode.CUSTOM_DOMAIN) {
+                    onAddressChange(CustomDomainDnsHelper.normalizeDomain(next).ifBlank { next })
+                } else {
+                    onAddressChange(next)
+                }
+            },
             placeholder = when (mode) {
                 ServerNetworkMode.LAN_IP -> tr("net_addr_placeholder_lan")
                 ServerNetworkMode.PUBLIC_DEVICE_IP -> tr("net_addr_placeholder_public_device")
                 ServerNetworkMode.PUBLIC_EXTERNAL_IP -> tr("net_addr_placeholder_external")
-                ServerNetworkMode.CUSTOM_DOMAIN -> tr("net_addr_placeholder_domain")
+                ServerNetworkMode.CUSTOM_DOMAIN -> "moonsmp151.us.ci"
             },
             leadingIcon = when (mode) {
                 ServerNetworkMode.LAN_IP -> Icons.Rounded.Wifi
@@ -382,18 +295,175 @@ fun NetworkModeEditor(
             }
         }
 
-        // CUSTOM DOMAIN: Required CNAME target + auto-computed _minecraft._tcp SRV + Free 3rd-party subdomain presets
+        // CUSTOM DOMAIN WIZARD:
+        // App -> Termux Server -> Tunnel (no account) / Direct IP -> Root or Subdomain DNS records
         if (mode == ServerNetworkMode.CUSTOM_DOMAIN) {
-            FrostedTextField(
-                value = cnameTarget,
-                onValueChange = onCnameTargetChange,
-                placeholder = tr("domain_cname_placeholder"),
-                leadingIcon = Icons.Rounded.Dns,
-                testTag = "network_cname_input"
-            )
-            val displayDomain = address.trim().ifBlank { "play.yourdomain.com" }
-            val displayTarget = cnameTarget.trim().ifBlank { activeTunnelAddress.substringBefore(':').ifBlank { "target.example.net" } }
-            val srvName = "_minecraft._tcp.$displayDomain"
+            val cleanRoot = CustomDomainDnsHelper.normalizeDomain(address).ifBlank { "moonsmp151.us.ci" }
+            val cleanSub = CustomDomainDnsHelper.normalizeSubdomainLabel(subdomainLabel)
+            val fullDomain = CustomDomainDnsHelper.composeFullDomain(cleanRoot, domainIsSubdomain, cleanSub)
+            val effectiveTunnelEp = activeTunnelAddress.ifBlank { cnameTarget.trim() }
+
+            // 1. Choose Root domain vs Subdomain
+            Text(tr("domain_type_title"), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                NetworkChip(
+                    label = tr("domain_type_root"),
+                    selected = !domainIsSubdomain,
+                    onClick = { domainIsSubdomain = false },
+                    modifier = Modifier.weight(1f).testTag("domain_type_root")
+                )
+                NetworkChip(
+                    label = tr("domain_type_subdomain"),
+                    selected = domainIsSubdomain,
+                    onClick = { domainIsSubdomain = true },
+                    modifier = Modifier.weight(1f).testTag("domain_type_subdomain")
+                )
+            }
+
+            if (domainIsSubdomain) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FrostedTextField(
+                        value = subdomainLabel,
+                        onValueChange = { subdomainLabel = CustomDomainDnsHelper.normalizeSubdomainLabel(it) },
+                        placeholder = "play",
+                        leadingIcon = Icons.Rounded.Language,
+                        modifier = Modifier.weight(1f),
+                        testTag = "domain_subdomain_input"
+                    )
+                    Text(
+                        text = ".$cleanRoot",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                Text(
+                    text = tr("domain_subdomain_preview", fullDomain),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+
+            // 2. Routing pipeline selector: App -> Termux -> Tunnel -> Domain
+            Text(tr("domain_route_mode_title"), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                NetworkChip(
+                    label = tr("domain_route_tunnel"),
+                    selected = domainUseTunnel,
+                    onClick = { domainUseTunnel = true },
+                    modifier = Modifier.weight(1f).testTag("domain_route_tunnel")
+                )
+                NetworkChip(
+                    label = tr("domain_route_direct_ip"),
+                    selected = !domainUseTunnel,
+                    onClick = { domainUseTunnel = false },
+                    modifier = Modifier.weight(1f).testTag("domain_route_direct_ip")
+                )
+            }
+
+            // Visual pipeline summary card
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(tr("domain_pipeline_title"), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        StatusPill("MoonHost", MaterialTheme.colorScheme.primary, dot = false)
+                        Icon(Icons.Rounded.ArrowForward, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+                        StatusPill("Termux :$localPort", lunar.teal, dot = false)
+                        Icon(Icons.Rounded.ArrowForward, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+                        StatusPill(
+                            if (domainUseTunnel) "Pinggy TCP" else "IP / Port Forward",
+                            if (domainUseTunnel) lunar.online else lunar.violet,
+                            dot = false
+                        )
+                        Icon(Icons.Rounded.ArrowForward, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+                        StatusPill(fullDomain, MaterialTheme.colorScheme.primary, dot = false)
+                    }
+                    if (domainUseTunnel) {
+                        Text(
+                            text = tr("domain_trycloudflare_note"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            if (domainUseTunnel) {
+                // Inline Tunnel launcher so user can generate the TCP endpoint without leaving Domain setup
+                if (onStartPinggyTunnel != null && onStopPinggyTunnel != null) {
+                    val preset = FreeNetworkCatalog.tunnelPresets.first()
+                    PinggyTunnelCard(
+                        presetName = preset.name,
+                        hostPort = preset.hostPort,
+                        command = preset.commandTemplate.replace("{PORT}", localPort.toString()),
+                        isTunnelRunning = isTunnelRunning,
+                        isTunnelBusy = isTunnelBusy,
+                        activeTunnelAddress = activeTunnelAddress,
+                        onCopy = { clipboard.setText(AnnotatedString(it)) },
+                        onStartPinggyTunnel = onStartPinggyTunnel,
+                        onStopPinggyTunnel = onStopPinggyTunnel,
+                        onRefreshPinggyTunnel = onRefreshPinggyTunnel
+                    )
+                }
+                FrostedTextField(
+                    value = cnameTarget,
+                    onValueChange = onCnameTargetChange,
+                    placeholder = tr("domain_tunnel_target_placeholder"),
+                    leadingIcon = Icons.Rounded.Dns,
+                    testTag = "network_cname_input"
+                )
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FrostedTextField(
+                        value = cnameTarget,
+                        onValueChange = onCnameTargetChange,
+                        placeholder = tr("domain_ip_target_placeholder"),
+                        leadingIcon = Icons.Rounded.Router,
+                        modifier = Modifier.weight(1f),
+                        testTag = "network_cname_input"
+                    )
+                    OutlinedButton(
+                        onClick = onDetectPublicIp,
+                        enabled = !isDetectingIp,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.heightIn(min = 52.dp)
+                    ) {
+                        if (isDetectingIp) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        else Text(tr("net_detect_ip"))
+                    }
+                }
+            }
+
+            // 3. Generated DNS Records (A / CNAME / SRV)
+            val dnsRecords = remember(cleanRoot, domainIsSubdomain, cleanSub, domainUseTunnel, effectiveTunnelEp, cnameTarget, localPort) {
+                CustomDomainDnsHelper.buildDnsRecords(
+                    rootDomain = cleanRoot,
+                    isSubdomain = domainIsSubdomain,
+                    subdomainLabel = cleanSub,
+                    useTunnel = domainUseTunnel,
+                    tunnelEndpoint = effectiveTunnelEp,
+                    directIp = cnameTarget.trim(),
+                    localPort = localPort
+                )
+            }
 
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -403,43 +473,68 @@ fun NetworkModeEditor(
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(tr("domain_dns_records_title"), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                    DnsRecordRow("CNAME", displayDomain, displayTarget, clipboard::setText)
-                    DnsRecordRow("SRV", srvName, "0 5 $localPort $displayTarget", clipboard::setText)
-                    Text(tr("domain_cname_required_hint"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        text = tr("domain_dns_only_warning"),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = lunar.warning,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    dnsRecords.forEach { rec ->
+                        DnsRecordCard(record = rec, onCopy = { clipboard.setText(AnnotatedString(it)) })
+                    }
                 }
             }
 
-            Text(tr("domain_free_providers_title"), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                FreeNetworkCatalog.domainPresets.forEach { provider ->
-                    Surface(
-                        onClick = {
-                            if (address.isBlank()) onAddressChange(provider.suffixHint)
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        color = lunar.fieldSurface,
-                        border = BorderStroke(1.dp, lunar.cardBorder),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+            // 4. Real DNS-over-HTTPS verification button
+            if (onCheckDns != null) {
+                OutlinedButton(
+                    onClick = { onCheckDns(fullDomain) },
+                    enabled = !isCheckingDns && fullDomain.contains('.'),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("check_dns_button")
+                ) {
+                    if (isCheckingDns) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(8.dp))
+                    } else {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(tr("domain_check_dns_button"), fontWeight = FontWeight.Bold)
+                }
+
+                when (dnsCheckResult) {
+                    is DnsCheckResult.Found -> {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = lunar.online.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, lunar.online.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text(provider.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                    StatusPill(
-                                        label = if (provider.supportsSrv) "CNAME + SRV" else "Port 25565",
-                                        color = if (provider.supportsSrv) lunar.online else MaterialTheme.colorScheme.primary,
-                                        dot = false
-                                    )
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = lunar.online, modifier = Modifier.size(16.dp))
+                                    Text("DNS OK: ${dnsCheckResult.domain}", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = lunar.online)
                                 }
-                                Text(provider.suffixHint, style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.primary)
-                                Text(tr(provider.noteKey), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                if (dnsCheckResult.srvAnswers.isNotEmpty()) {
+                                    Text("SRV: ${dnsCheckResult.srvAnswers.joinToString()}", style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
+                                }
+                                if (dnsCheckResult.cnameAnswers.isNotEmpty()) {
+                                    Text("CNAME: ${dnsCheckResult.cnameAnswers.joinToString()}", style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
+                                }
+                                if (dnsCheckResult.aAnswers.isNotEmpty()) {
+                                    Text("A: ${dnsCheckResult.aAnswers.joinToString()}", style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
+                                }
                             }
                         }
                     }
+                    is DnsCheckResult.NotConfigured -> {
+                        Text(dnsCheckResult.detail, style = MaterialTheme.typography.labelSmall, color = lunar.warning)
+                    }
+                    is DnsCheckResult.Error -> {
+                        Text(dnsCheckResult.message, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                    }
+                    null -> Unit
                 }
             }
         }
@@ -467,11 +562,139 @@ fun NetworkModeEditor(
 }
 
 @Composable
-private fun DnsRecordRow(
-    type: String,
-    host: String,
-    value: String,
-    onCopy: (AnnotatedString) -> Unit
+private fun PinggyTunnelCard(
+    presetName: String,
+    hostPort: String,
+    command: String,
+    isTunnelRunning: Boolean,
+    isTunnelBusy: Boolean,
+    activeTunnelAddress: String,
+    onCopy: (String) -> Unit,
+    onStartPinggyTunnel: (() -> Unit)?,
+    onStopPinggyTunnel: (() -> Unit)?,
+    onRefreshPinggyTunnel: (() -> Unit)?
+) {
+    val lunar = LocalLunarColors.current
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = lunar.fieldSurface,
+        border = BorderStroke(1.dp, lunar.cardBorder),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(presetName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        StatusPill(tr("tunnel_no_account_badge"), lunar.online, dot = false)
+                    }
+                    Text(hostPort, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, fontFamily = FontFamily.Monospace)
+                }
+                IconButton(onClick = { onCopy(command) }) {
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy tunnel command", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                }
+            }
+            Text(tr("tunnel_note_pinggy"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, lunar.cardBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = command,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+
+            if (activeTunnelAddress.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = lunar.online.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, lunar.online.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(tr("tunnel_live_label"), style = MaterialTheme.typography.labelSmall, color = lunar.online, fontWeight = FontWeight.Bold)
+                            Text(activeTunnelAddress, style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                        }
+                        IconButton(onClick = { onCopy(activeTunnelAddress) }) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy live address", tint = lunar.online, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            } else if (isTunnelBusy) {
+                Text(
+                    text = tr("tunnel_waiting_address"),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = lunar.warning
+                )
+            }
+
+            if (onStartPinggyTunnel != null && onStopPinggyTunnel != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    if (isTunnelRunning) {
+                        Button(
+                            onClick = onStopPinggyTunnel,
+                            enabled = !isTunnelBusy,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("stop_pinggy_button")
+                        ) {
+                            if (isTunnelBusy) CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
+                            else {
+                                Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(tr("tunnel_stop_pinggy"), fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        if (onRefreshPinggyTunnel != null) {
+                            OutlinedButton(
+                                onClick = onRefreshPinggyTunnel,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = tr("refresh"), modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    } else {
+                        Button(
+                            onClick = onStartPinggyTunnel,
+                            enabled = !isTunnelBusy,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = lunar.online),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("start_pinggy_button")
+                        ) {
+                            if (isTunnelBusy) CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
+                            else {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(tr("tunnel_start_pinggy"), fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DnsRecordCard(
+    record: GeneratedDnsRecord,
+    onCopy: (String) -> Unit
 ) {
     val lunar = LocalLunarColors.current
     Surface(
@@ -485,12 +708,44 @@ private fun DnsRecordRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            StatusPill(type, MaterialTheme.colorScheme.primary, dot = false)
-            Column(modifier = Modifier.weight(1f)) {
-                Text(host, style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
-                Text(value, style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            StatusPill(record.type, MaterialTheme.colorScheme.primary, dot = false)
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    "Name: ${record.name}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold
+                )
+                if (record.type == "SRV" && record.priority != null && record.weight != null && record.port != null) {
+                    Text(
+                        "Priority: ${record.priority}  Weight: ${record.weight}  Port: ${record.port}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        "Target: ${record.value}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Text(
+                        "Value: ${record.value}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (record.note.isNotBlank()) {
+                    Text(
+                        record.note,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
-            IconButton(onClick = { onCopy(AnnotatedString("$type $host -> $value")) }) {
+            IconButton(onClick = { onCopy(record.copyPayload()) }) {
                 Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy DNS record", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
             }
         }

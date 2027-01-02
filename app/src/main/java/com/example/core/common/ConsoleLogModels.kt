@@ -135,8 +135,13 @@ object ConsoleLogParser {
         else -> ConsoleLevel.INFO
     }
 
+    private val ansiRegex = Regex("""\u001B\[[0-9;]*[A-Za-z]""")
+
+    fun stripAnsi(text: String): String = ansiRegex.replace(text, "")
+
     fun parsePinggyEndpoint(text: String): Pair<String, Int>? {
-        val match = pinggyEndpointRegex.find(text) ?: return null
+        val clean = stripAnsi(text)
+        val match = pinggyEndpointRegex.find(clean) ?: return null
         val host = match.groupValues[1]
         val port = match.groupValues[2].toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
         return host to port
@@ -154,7 +159,8 @@ data class FreeTunnelPreset(
     val hostPort: String,
     val commandTemplate: String,
     val noteKey: String,
-    val supportsOneTapTermux: Boolean = false
+    val supportsOneTapTermux: Boolean = false,
+    val requiresAccountOrToken: Boolean = false
 )
 
 data class FreeDomainPreset(
@@ -167,6 +173,18 @@ data class FreeDomainPreset(
 )
 
 object FreeNetworkCatalog {
+    /**
+     * Strictly verified ZERO-ACCOUNT, ZERO-TOKEN, raw TCP tunnel providers that work
+     * natively inside non-root Termux for vanilla Minecraft Java clients.
+     *
+     * Excluded after verification:
+     * - portwarp.net: requires account login / secret token
+     * - portmap.io: requires account signup + OpenVPN profile
+     * - tailscale.com: requires account login + client install for every player
+     * - bore.pub: public relay retired/shut down
+     * - trycloudflare.com: Quick Tunnels are HTTP/HTTPS only; raw Minecraft TCP requires
+     *   players to install cloudflared/WARP client-side.
+     */
     val tunnelPresets: List<FreeTunnelPreset> = listOf(
         FreeTunnelPreset(
             id = "pinggy",
@@ -174,57 +192,15 @@ object FreeNetworkCatalog {
             hostPort = "free.pinggy.io:443",
             commandTemplate = "ssh -p 443 -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -R0:localhost:{PORT} tcp@free.pinggy.io",
             noteKey = "tunnel_note_pinggy",
-            supportsOneTapTermux = true
-        ),
-        FreeTunnelPreset(
-            id = "portwarp",
-            name = "Portwarp (TCP/UDP)",
-            hostPort = "portwarp.net",
-            commandTemplate = "# Install Portwarp agent in Termux and forward TCP {PORT} (free, no card required)",
-            noteKey = "tunnel_note_portwarp"
-        ),
-        FreeTunnelPreset(
-            id = "portmap",
-            name = "Portmap.io (OpenVPN)",
-            hostPort = "portmap.io",
-            commandTemplate = "# Upload OpenVPN profile from portmap.io and map external TCP port -> 127.0.0.1:{PORT}",
-            noteKey = "tunnel_note_portmap"
-        ),
-        FreeTunnelPreset(
-            id = "tailscale",
-            name = "Tailscale (Private Mesh)",
-            hostPort = "tailscale.com",
-            commandTemplate = "tailscale up # Friends join the same tailnet and connect via 100.x.y.z:{PORT}",
-            noteKey = "tunnel_note_tailscale"
+            supportsOneTapTermux = true,
+            requiresAccountOrToken = false
         )
     )
 
-    val domainPresets: List<FreeDomainPreset> = listOf(
-        FreeDomainPreset(
-            id = "cloudns",
-            name = "ClouDNS",
-            suffixHint = "myserver.cloudns.nz",
-            url = "https://www.cloudns.net",
-            supportsSrv = true,
-            noteKey = "domain_note_cloudns"
-        ),
-        FreeDomainPreset(
-            id = "duckdns",
-            name = "DuckDNS",
-            suffixHint = "myserver.duckdns.org",
-            url = "https://www.duckdns.org",
-            supportsSrv = false,
-            noteKey = "domain_note_duckdns"
-        ),
-        FreeDomainPreset(
-            id = "freedns",
-            name = "FreeDNS (afraid.org)",
-            suffixHint = "myserver.mooo.com",
-            url = "https://freedns.afraid.org",
-            supportsSrv = false,
-            noteKey = "domain_note_freedns"
-        )
-    )
+    // Intentionally empty: external free-domain providers (ClouDNS/DuckDNS/FreeDNS) all require
+    // creating an account/token. Custom Domain mode lets users connect their own domain directly
+    // (e.g. moonsmp151.us.ci) with ready-to-copy A / CNAME / SRV DNS records.
+    val domainPresets: List<FreeDomainPreset> = emptyList()
 
     fun pinggyCommand(localPort: Int): String {
         val safePort = localPort.coerceIn(1, 65535)

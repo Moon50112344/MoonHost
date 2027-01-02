@@ -385,7 +385,7 @@ object TranslationCatalog {
         "map_check_plugins_btn" to "Open Plugins Tab",
         "map_unreachable_title" to "Map URL unreachable",
         "map_unreachable_hint" to "Make sure your server and map plugin are running, and the HTTPS/LAN URL is accessible."
-    ) + TranslationExtras.ENGLISH + TranslationExtrasV2.ENGLISH
+    ) + TranslationExtras.ENGLISH + TranslationExtrasV2.ENGLISH + TranslationExtrasV3.ENGLISH
 
     val VIETNAMESE: Map<String, String> = mapOf(
         "app_name" to "MoonHost",
@@ -771,22 +771,22 @@ object TranslationCatalog {
         "map_check_plugins_btn" to "Mở tab Plugin",
         "map_unreachable_title" to "Không truy cập được bản đồ",
         "map_unreachable_hint" to "Đảm bảo máy chủ và plugin bản đồ đang chạy, và đường dẫn truy cập được."
-    ) + TranslationExtras.VIETNAMESE + TranslationExtrasV2.VIETNAMESE
+    ) + TranslationExtras.VIETNAMESE + TranslationExtrasV2.VIETNAMESE + TranslationExtrasV3.VIETNAMESE
 
     fun bundleFor(code: String): Map<String, String> = when (code.lowercase()) {
         "en" -> ENGLISH
         "vi" -> VIETNAMESE
-        "es" -> TranslationCatalogEurope.SPANISH + TranslationExtras.forCode("es") + TranslationExtrasV2.forCode("es")
-        "fr" -> TranslationCatalogEurope.FRENCH + TranslationExtras.forCode("fr") + TranslationExtrasV2.forCode("fr")
-        "de" -> TranslationCatalogEurope.GERMAN + TranslationExtras.forCode("de") + TranslationExtrasV2.forCode("de")
-        "pt" -> TranslationCatalogEurope.PORTUGUESE + TranslationExtras.forCode("pt") + TranslationExtrasV2.forCode("pt")
-        "ru" -> TranslationCatalogEurope.RUSSIAN + TranslationExtras.forCode("ru") + TranslationExtrasV2.forCode("ru")
-        "ja" -> TranslationCatalogAsia.JAPANESE + TranslationExtras.forCode("ja") + TranslationExtrasV2.forCode("ja")
-        "zh-hans" -> TranslationCatalogAsia.CHINESE_SIMPLIFIED + TranslationExtras.forCode("zh-hans") + TranslationExtrasV2.forCode("zh-hans")
-        "zh-hant" -> TranslationCatalogAsia.CHINESE_TRADITIONAL + TranslationExtras.forCode("zh-hant") + TranslationExtrasV2.forCode("zh-hant")
-        "ko" -> TranslationCatalogAsia.KOREAN + TranslationExtras.forCode("ko") + TranslationExtrasV2.forCode("ko")
-        "ar" -> TranslationCatalogAsia.ARABIC + TranslationExtras.forCode("ar") + TranslationExtrasV2.forCode("ar")
-        "hi" -> TranslationCatalogAsia.HINDI + TranslationExtras.forCode("hi") + TranslationExtrasV2.forCode("hi")
+        "es" -> TranslationCatalogEurope.SPANISH + TranslationExtras.forCode("es") + TranslationExtrasV2.forCode("es") + TranslationExtrasV3.forCode("es")
+        "fr" -> TranslationCatalogEurope.FRENCH + TranslationExtras.forCode("fr") + TranslationExtrasV2.forCode("fr") + TranslationExtrasV3.forCode("fr")
+        "de" -> TranslationCatalogEurope.GERMAN + TranslationExtras.forCode("de") + TranslationExtrasV2.forCode("de") + TranslationExtrasV3.forCode("de")
+        "pt" -> TranslationCatalogEurope.PORTUGUESE + TranslationExtras.forCode("pt") + TranslationExtrasV2.forCode("pt") + TranslationExtrasV3.forCode("pt")
+        "ru" -> TranslationCatalogEurope.RUSSIAN + TranslationExtras.forCode("ru") + TranslationExtrasV2.forCode("ru") + TranslationExtrasV3.forCode("ru")
+        "ja" -> TranslationCatalogAsia.JAPANESE + TranslationExtras.forCode("ja") + TranslationExtrasV2.forCode("ja") + TranslationExtrasV3.forCode("ja")
+        "zh-hans" -> TranslationCatalogAsia.CHINESE_SIMPLIFIED + TranslationExtras.forCode("zh-hans") + TranslationExtrasV2.forCode("zh-hans") + TranslationExtrasV3.forCode("zh-hans")
+        "zh-hant" -> TranslationCatalogAsia.CHINESE_TRADITIONAL + TranslationExtras.forCode("zh-hant") + TranslationExtrasV2.forCode("zh-hant") + TranslationExtrasV3.forCode("zh-hant")
+        "ko" -> TranslationCatalogAsia.KOREAN + TranslationExtras.forCode("ko") + TranslationExtrasV2.forCode("ko") + TranslationExtrasV3.forCode("ko")
+        "ar" -> TranslationCatalogAsia.ARABIC + TranslationExtras.forCode("ar") + TranslationExtrasV2.forCode("ar") + TranslationExtrasV3.forCode("ar")
+        "hi" -> TranslationCatalogAsia.HINDI + TranslationExtras.forCode("hi") + TranslationExtrasV2.forCode("hi") + TranslationExtrasV3.forCode("hi")
         else -> ENGLISH
     }
 }

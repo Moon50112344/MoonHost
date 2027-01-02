@@ -107,20 +107,13 @@ object MinecraftSoftwareCatalog {
             addonEcosystem = AddonEcosystem.VANILLA_NONE
         ),
         MinecraftSoftwareDef(
-            id = "SPIGOT",
-            displayName = "Spigot",
-            subtitle = "Compiled in Termux via official BuildTools",
+            id = "SPIGOT_BUKKIT",
+            displayName = "Spigot/Bukkit",
+            subtitle = "Unified Spigot & Bukkit plugin server (compiled via BuildTools)",
             supportKind = SoftwareSupportKind.BUILDTOOLS_REQUIRED,
             addonEcosystem = AddonEcosystem.BUKKIT_PLUGIN,
-            notice = "Spigot is built for the single selected version using official BuildTools inside Termux."
-        ),
-        MinecraftSoftwareDef(
-            id = "CRAFTBUKKIT",
-            displayName = "CraftBukkit",
-            subtitle = "Legacy Bukkit implementation via BuildTools",
-            supportKind = SoftwareSupportKind.BUILDTOOLS_REQUIRED,
-            addonEcosystem = AddonEcosystem.BUKKIT_PLUGIN,
-            notice = "Compiled for the single selected version via official SpigotMC BuildTools."
+            isRecommended = true,
+            notice = "Automatically installs git, curl, patch & Java in Termux (non-root) and builds Spigot/Bukkit for your selected version."
         ),
         MinecraftSoftwareDef(
             id = "CUSTOM",
@@ -132,8 +125,13 @@ object MinecraftSoftwareCatalog {
         )
     )
 
-    fun definitionFor(softwareId: String): MinecraftSoftwareDef =
-        softwareList.firstOrNull { it.id.equals(softwareId, ignoreCase = true) } ?: softwareList.first()
+    fun definitionFor(softwareId: String): MinecraftSoftwareDef {
+        val norm = softwareId.trim().uppercase()
+        if (norm == "SPIGOT" || norm == "CRAFTBUKKIT" || norm == "BUKKIT" || norm == "SPIGOT/BUKKIT") {
+            return softwareList.first { it.id == "SPIGOT_BUKKIT" }
+        }
+        return softwareList.firstOrNull { it.id.equals(softwareId, ignoreCase = true) } ?: softwareList.first()
+    }
 
     fun recommendedJavaMajor(mcVersion: String): Int {
         val clean = mcVersion.trim().lowercase().removePrefix("v")
@@ -182,11 +180,11 @@ object MinecraftSoftwareCatalog {
                 "VANILLA" -> fetchVanillaVersions()
                 "NEOFORGE" -> fetchNeoForgeVersions()
                 "FORGE" -> fetchForgeVersions()
-                "SPIGOT", "CRAFTBUKKIT" -> fetchVanillaVersions()
+                "SPIGOT_BUKKIT", "SPIGOT", "CRAFTBUKKIT", "BUKKIT" -> fetchVanillaVersions()
                     .filter { it.channel == "RELEASE" }
                     .map { opt ->
                         opt.copy(
-                            buildLabel = "BuildTools (${opt.minecraftVersion})",
+                            buildLabel = "Spigot/Bukkit BuildTools (${opt.minecraftVersion})",
                             downloadUrl = "https://hub.spigotmc.org/jenkins/job/BuildTools/lastSuccessfulBuild/artifact/target/BuildTools.jar"
                         )
                     }
@@ -277,7 +275,7 @@ object MinecraftSoftwareCatalog {
                         ?: error("No Forge installer found for $cleanVer.")
                     "https://maven.minecraftforge.net/net/minecraftforge/forge/$cleanVer-$build/forge-$cleanVer-$build-installer.jar"
                 }
-                "SPIGOT", "CRAFTBUKKIT" ->
+                "SPIGOT_BUKKIT", "SPIGOT", "CRAFTBUKKIT", "BUKKIT" ->
                     "https://hub.spigotmc.org/jenkins/job/BuildTools/lastSuccessfulBuild/artifact/target/BuildTools.jar"
                 else -> error("Unsupported software ID: $softwareId")
             }

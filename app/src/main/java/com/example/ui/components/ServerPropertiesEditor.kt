@@ -55,12 +55,28 @@ import kotlin.random.Random
 @Composable
 fun ServerOptionsEditor(
     rawProperties: String,
-    onSave: (String) -> Unit
+    onSave: (String) -> Unit,
+    serverId: String = "",
+    isSaving: Boolean = false
 ) {
     val lunar = LocalLunarColors.current
-    var rawMode by remember { mutableStateOf(false) }
-    var rawText by remember(rawProperties) { mutableStateOf(rawProperties) }
-    var props by remember(rawProperties) { mutableStateOf(ServerPropertiesCodec.parse(rawProperties)) }
+    var rawMode by remember(serverId) { mutableStateOf(false) }
+    var rawText by remember(serverId) { mutableStateOf(rawProperties) }
+    var props by remember(serverId) { mutableStateOf(ServerPropertiesCodec.parse(rawProperties)) }
+    var isDirty by remember(serverId) { mutableStateOf(false) }
+    var lastSavedSnapshot by remember(serverId) { mutableStateOf(rawProperties) }
+
+    // Only sync incoming server.properties from Termux when user has no unsaved edits,
+    // or when the incoming text matches what was just saved.
+    androidx.compose.runtime.LaunchedEffect(rawProperties) {
+        val normalizedIncoming = rawProperties.replace("\r\n", "\n").replace("\r", "\n")
+        if (!isDirty || normalizedIncoming == lastSavedSnapshot) {
+            rawText = normalizedIncoming
+            props = ServerPropertiesCodec.parse(normalizedIncoming)
+            isDirty = false
+            lastSavedSnapshot = normalizedIncoming
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -72,25 +88,34 @@ fun ServerOptionsEditor(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TintedIconBadge(if (rawMode) Icons.Rounded.Code else Icons.Rounded.Tune, MaterialTheme.colorScheme.primary, 34.dp)
-                Text(
-                    if (rawMode) tr("opt_raw_editor") else tr("opt_visual_editor"),
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold
-                )
+                Column {
+                    Text(
+                        if (rawMode) tr("opt_raw_editor") else tr("opt_visual_editor"),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (isDirty) {
+                        Text(
+                            tr("opt_unsaved_changes"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = lunar.warning
+                        )
+                    }
+                }
             }
             Surface(
                 onClick = {
                     if (rawMode) {
                         props = ServerPropertiesCodec.parse(rawText)
                     } else {
-                        rawText = ServerPropertiesCodec.apply(rawProperties, props)
+                        rawText = ServerPropertiesCodec.apply(rawText, props)
                     }
                     rawMode = !rawMode
                 },
                 shape = RoundedCornerShape(14.dp),
                 color = lunar.fieldSurface,
                 border = BorderStroke(1.dp, lunar.cardBorder),
-                modifier = Modifier.heightIn(min = 42.dp)
+                modifier = Modifier.heightIn(min = 48.dp).testTag("toggle_raw_properties_button")
             ) {
                 Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
                     Text(
@@ -118,8 +143,11 @@ fun ServerOptionsEditor(
                 ) {
                     OutlinedTextField(
                         value = rawText,
-                        onValueChange = { rawText = it },
-                        modifier = Modifier.fillMaxSize(),
+                        onValueChange = {
+                            rawText = it
+                            isDirty = true
+                        },
+                        modifier = Modifier.fillMaxSize().testTag("raw_properties_input"),
                         textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = Color.Transparent,
@@ -131,8 +159,16 @@ fun ServerOptionsEditor(
                     )
                 }
                 GradientPrimaryButton(
-                    text = tr("save"),
-                    onClick = { onSave(rawText) },
+                    text = if (isSaving) tr("opt_saving") else tr("save"),
+                    enabled = !isSaving,
+                    onClick = {
+                        val normalized = rawText.replace("\r\n", "\n").replace("\r", "\n")
+                        lastSavedSnapshot = normalized
+                        rawText = normalized
+                        props = ServerPropertiesCodec.parse(normalized)
+                        isDirty = false
+                        onSave(normalized)
+                    },
                     testTag = "save_properties_button"
                 )
                 Spacer(Modifier.height(10.dp))
@@ -309,9 +345,13 @@ fun ServerOptionsEditor(
 
                 item {
                     GradientPrimaryButton(
-                        text = tr("save"),
+                        text = if (isSaving) tr("opt_saving") else tr("save"),
+                        enabled = !isSaving,
                         onClick = {
-                            val serialized = ServerPropertiesCodec.apply(rawProperties, props)
+                            val serialized = ServerPropertiesCodec.apply(rawText, props)
+                            rawText = serialized
+                            lastSavedSnapshot = serialized
+                            isDirty = false
                             onSave(serialized)
                         },
                         testTag = "save_properties_button"
