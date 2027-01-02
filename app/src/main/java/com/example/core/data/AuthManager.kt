@@ -279,13 +279,41 @@ object AuthManager {
         }
     }
 
-    suspend fun sendPasswordReset(email: String): Result<Unit> {
+    object PasswordResetCooldown {
+        const val COOLDOWN_MS: Long = 60_000L
+
+        @Volatile
+        private var lastSentAtMs: Long = 0L
+
+        fun remainingSeconds(nowMs: Long = System.currentTimeMillis()): Long {
+            val last = lastSentAtMs
+            if (last <= 0L) return 0L
+            val elapsed = nowMs - last
+            if (elapsed >= COOLDOWN_MS || elapsed < 0L) return 0L
+            return ((COOLDOWN_MS - elapsed) + 999L) / 1000L
+        }
+
+        fun markSent(nowMs: Long = System.currentTimeMillis()) {
+            lastSentAtMs = nowMs
+        }
+
+        fun resetForTest() {
+            lastSentAtMs = 0L
+        }
+    }
+
+    suspend fun sendPasswordReset(email: String, nowMs: Long = System.currentTimeMillis()): Result<Unit> {
         val clean = email.trim()
         if (!Validators.isValidGmail(clean)) {
             return Result.failure(IllegalArgumentException("ONLY_GMAIL"))
         }
+        val remaining = PasswordResetCooldown.remainingSeconds(nowMs)
+        if (remaining > 0L) {
+            return Result.failure(IllegalStateException("RESET_COOLDOWN:$remaining"))
+        }
         return try {
             Firebase.auth.sendPasswordResetEmail(clean).await()
+            PasswordResetCooldown.markSent(nowMs)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

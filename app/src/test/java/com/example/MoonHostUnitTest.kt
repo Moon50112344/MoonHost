@@ -416,11 +416,17 @@ class MoonHostUnitTest {
 
     @Test
     fun customDomainDnsHelper_handlesRootAndSubdomainForTunnelAndDirectIp() {
-        assertEquals("moonsmp151.us.ci", com.example.core.network.CustomDomainDnsHelper.composeFullDomain("https://moonsmp151.us.ci/", false, "play"))
-        assertEquals("play.moonsmp151.us.ci", com.example.core.network.CustomDomainDnsHelper.composeFullDomain("moonsmp151.us.ci", true, "PLAY."))
+        assertTrue(com.example.core.network.CustomDomainDnsHelper.isValidDomainInput("example.com"))
+        assertTrue(com.example.core.network.CustomDomainDnsHelper.isValidDomainInput("https://my-mc.example.com/"))
+        assertFalse(com.example.core.network.CustomDomainDnsHelper.isValidDomainInput(""))
+        assertFalse(com.example.core.network.CustomDomainDnsHelper.isValidDomainInput("invalid"))
+        assertFalse(com.example.core.network.CustomDomainDnsHelper.isValidDomainInput("example..com"))
+
+        assertEquals("example.com", com.example.core.network.CustomDomainDnsHelper.composeFullDomain("https://example.com/", false, "play"))
+        assertEquals("play.example.com", com.example.core.network.CustomDomainDnsHelper.composeFullDomain("example.com", true, "PLAY."))
 
         val tunnelSub = com.example.core.network.CustomDomainDnsHelper.buildDnsRecords(
-            rootDomain = "moonsmp151.us.ci",
+            rootDomain = "example.com",
             isSubdomain = true,
             subdomainLabel = "play",
             useTunnel = true,
@@ -432,7 +438,7 @@ class MoonHostUnitTest {
         assertTrue(tunnelSub.any { it.type == "SRV" && it.name == "_minecraft._tcp.play" && it.port == 41234 && it.value == "abc.a.pinggy.link" })
 
         val directRootDefaultPort = com.example.core.network.CustomDomainDnsHelper.buildDnsRecords(
-            rootDomain = "moonsmp151.us.ci",
+            rootDomain = "example.com",
             isSubdomain = false,
             subdomainLabel = "",
             useTunnel = false,
@@ -446,7 +452,7 @@ class MoonHostUnitTest {
         assertEquals("203.0.113.10", directRootDefaultPort[0].value)
 
         val directRootCustomPort = com.example.core.network.CustomDomainDnsHelper.buildDnsRecords(
-            rootDomain = "moonsmp151.us.ci",
+            rootDomain = "example.com",
             isSubdomain = false,
             subdomainLabel = "",
             useTunnel = false,
@@ -459,14 +465,50 @@ class MoonHostUnitTest {
     }
 
     @Test
-    fun spigotBukkit_isUnifiedAndAliasesResolve() {
-        val canonical = MinecraftSoftwareCatalog.definitionFor("SPIGOT_BUKKIT")
-        val spigotAlias = MinecraftSoftwareCatalog.definitionFor("SPIGOT")
-        val bukkitAlias = MinecraftSoftwareCatalog.definitionFor("CRAFTBUKKIT")
-        assertEquals("Spigot/Bukkit", canonical.displayName)
-        assertEquals("Spigot/Bukkit", spigotAlias.displayName)
-        assertEquals("Spigot/Bukkit", bukkitAlias.displayName)
-        assertTrue(MinecraftSoftwareCatalog.isAddonCompatible("SPIGOT_BUKKIT", AddonEcosystem.BUKKIT_PLUGIN))
+    fun passwordResetCooldown_enforces60SecondAntiSpam() = runBlocking {
+        val cooldown = com.example.core.data.AuthManager.PasswordResetCooldown
+        cooldown.resetForTest()
+        assertEquals(0L, cooldown.remainingSeconds(100_000L))
+        cooldown.markSent(100_000L)
+        assertEquals(60L, cooldown.remainingSeconds(100_000L))
+        assertEquals(30L, cooldown.remainingSeconds(130_000L))
+        val blocked = com.example.core.data.AuthManager.sendPasswordReset("player@gmail.com", nowMs = 120_000L)
+        assertTrue(blocked.isFailure)
+        assertTrue(blocked.exceptionOrNull()?.message?.startsWith("RESET_COOLDOWN:40") == true)
+        assertEquals(0L, cooldown.remainingSeconds(160_000L))
+        cooldown.resetForTest()
+    }
+
+    @Test
+    fun aternosSoftwareCatalog_includesSeparateSpigotBukkitAndAllEditions() {
+        val spigotBukkit = MinecraftSoftwareCatalog.definitionFor("SPIGOT_BUKKIT")
+        val spigotOnly = MinecraftSoftwareCatalog.definitionFor("SPIGOT")
+        val bukkitOnly = MinecraftSoftwareCatalog.definitionFor("CRAFTBUKKIT")
+        val bukkitAlias = MinecraftSoftwareCatalog.definitionFor("BUKKIT")
+        assertEquals("Spigot/Bukkit", spigotBukkit.displayName)
+        assertEquals("Spigot", spigotOnly.displayName)
+        assertEquals("Bukkit", bukkitOnly.displayName)
+        assertEquals("Bukkit", bukkitAlias.displayName)
+        assertEquals("Paper/Bukkit", MinecraftSoftwareCatalog.definitionFor("PAPER").displayName)
+        assertEquals("Purpur/Bukkit", MinecraftSoftwareCatalog.definitionFor("PURPUR").displayName)
+
+        val ids = MinecraftSoftwareCatalog.softwareList.map { it.id }.toSet()
+        listOf(
+            "VANILLA", "SNAPSHOT",
+            "PAPER", "SPIGOT_BUKKIT", "SPIGOT", "CRAFTBUKKIT", "PURPUR",
+            "FABRIC", "QUILT", "NEOFORGE", "FORGE", "MODPACKS",
+            "ARCLIGHT", "BEDROCK", "BEDROCK_PREVIEW", "HYTALE", "CUSTOM"
+        ).forEach { expected ->
+            assertTrue("Missing software id: $expected", ids.contains(expected))
+        }
+
+        // Hybrid Arclight supports both plugins and mods
+        assertTrue(MinecraftSoftwareCatalog.isAddonCompatible("ARCLIGHT", AddonEcosystem.BUKKIT_PLUGIN))
+        assertTrue(MinecraftSoftwareCatalog.isAddonCompatible("ARCLIGHT", AddonEcosystem.MOD_FORGE_NEOFORGE))
+        assertEquals(25, MinecraftSoftwareCatalog.recommendedJavaMajorFor("HYTALE", "latest"))
+        assertTrue(MinecraftSoftwareCatalog.requiresCustomUrl("HYTALE"))
+        assertTrue(MinecraftSoftwareCatalog.requiresCustomUrl("MODPACKS"))
+        assertTrue(MinecraftSoftwareCatalog.requiresCustomUrl("CUSTOM"))
     }
 
     private fun assertThrowsUnsafe(block: () -> Unit) {

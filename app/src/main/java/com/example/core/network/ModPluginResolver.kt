@@ -102,6 +102,7 @@ object ModPluginResolver {
             groups += """["project_type:plugin"]"""
         } else {
             val loaderGroup = when {
+                sw.contains("ARCLIGHT") || sw.contains("MODPACK") -> """["categories:forge","categories:neoforge","categories:fabric"]"""
                 sw.contains("FORGE") && !sw.contains("NEO") -> """["categories:forge","categories:neoforge"]"""
                 sw.contains("NEO") -> """["categories:neoforge","categories:forge"]"""
                 else -> """["categories:fabric","categories:quilt"]"""

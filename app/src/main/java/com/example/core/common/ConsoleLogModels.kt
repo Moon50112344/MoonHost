@@ -199,7 +199,7 @@ object FreeNetworkCatalog {
 
     // Intentionally empty: external free-domain providers (ClouDNS/DuckDNS/FreeDNS) all require
     // creating an account/token. Custom Domain mode lets users connect their own domain directly
-    // (e.g. moonsmp151.us.ci) with ready-to-copy A / CNAME / SRV DNS records.
+    // (e.g. example.com) with ready-to-copy A / CNAME / SRV DNS records.
     val domainPresets: List<FreeDomainPreset> = emptyList()
 
     fun pinggyCommand(localPort: Int): String {

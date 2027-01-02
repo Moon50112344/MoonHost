@@ -156,7 +156,14 @@ fun AternosSoftwareTab(
     var showConfirm by remember { mutableStateOf(false) }
 
     LaunchedEffect(targetSoftware) {
-        if (targetSoftware != "CUSTOM") onFetchVersions(targetSoftware)
+        if (!MinecraftSoftwareCatalog.requiresCustomUrl(targetSoftware)) {
+            channelFilter = when (targetSoftware) {
+                "SNAPSHOT", "BEDROCK_PREVIEW" -> "SNAPSHOT"
+                "ARCLIGHT", "BEDROCK" -> "ALL"
+                else -> "RELEASE"
+            }
+            onFetchVersions(targetSoftware)
+        }
     }
 
     val filteredVersions = remember(state.softwareVersions, channelFilter, versionQuery) {
@@ -194,15 +201,27 @@ fun AternosSoftwareTab(
             GlassCard {
                 Text(tr("sw_change_title"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 Text(tr("sw_change_desc"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    MinecraftSoftwareCatalog.softwareList.forEach { sw ->
-                        SmallFilterPill(sw.displayName, targetSoftware == sw.id) { targetSoftware = sw.id }
+                MinecraftSoftwareCatalog.groupedSoftware.forEach { (category, list) ->
+                    Text(
+                        text = tr(category.labelKey),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        list.forEach { sw ->
+                            SmallFilterPill(sw.displayName, targetSoftware == sw.id) { targetSoftware = sw.id }
+                        }
                     }
                 }
-                if (targetSoftware == "CUSTOM") {
+                val selectedDef = MinecraftSoftwareCatalog.definitionFor(targetSoftware)
+                if (selectedDef.notice != null) {
+                    Text(selectedDef.notice, style = MaterialTheme.typography.labelSmall, color = lunar.warning)
+                }
+                if (MinecraftSoftwareCatalog.requiresCustomUrl(targetSoftware)) {
                     FrostedTextField(
                         value = customJarUrl,
                         onValueChange = { customJarUrl = it },
@@ -257,15 +276,15 @@ fun AternosSoftwareTab(
                     }
                 }
                 GradientPrimaryButton(
-                    text = tr("sw_apply_button", "$targetSoftware $targetVersion"),
-                    enabled = !state.isLoading && (targetSoftware != "CUSTOM" || customJarUrl.trim().startsWith("https://", true)),
+                    text = tr("sw_apply_button", "${selectedDef.displayName} $targetVersion"),
+                    enabled = !state.isLoading && (!MinecraftSoftwareCatalog.requiresCustomUrl(targetSoftware) || customJarUrl.trim().startsWith("https://", true)),
                     onClick = { showConfirm = true },
                     testTag = "sw_apply_version_button"
                 )
             }
         }
 
-        if (targetSoftware != "CUSTOM") {
+        if (!MinecraftSoftwareCatalog.requiresCustomUrl(targetSoftware)) {
             if (state.isFetchingVersions) {
                 item {
                     Box(modifier = Modifier.fillMaxWidth().padding(18.dp), contentAlignment = Alignment.Center) {

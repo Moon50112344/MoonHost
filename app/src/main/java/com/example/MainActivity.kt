@@ -393,6 +393,13 @@ class MainActivity : ComponentActivity() {
                 MoonHostError.fromCode(MoonHostErrorCode.AUTH_ERROR, l("auth_err_empty_password"))
             ex is IllegalArgumentException && ex.message == "SAME_EMAIL" ->
                 MoonHostError.fromCode(MoonHostErrorCode.AUTH_ERROR, l("auth_err_same_email"))
+            ex is IllegalStateException && ex.message?.startsWith("RESET_COOLDOWN:") == true -> {
+                val secs = ex.message?.substringAfter("RESET_COOLDOWN:")?.toLongOrNull() ?: 60L
+                MoonHostError.fromCode(
+                    MoonHostErrorCode.AUTH_ERROR,
+                    l("auth_err_reset_cooldown").replace("%d", secs.toString())
+                )
+            }
             isProviderDisabled ->
                 MoonHostError.fromCode(MoonHostErrorCode.EMAIL_PROVIDER_DISABLED, l("auth_err_email_provider_disabled"))
             ex is com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException ->

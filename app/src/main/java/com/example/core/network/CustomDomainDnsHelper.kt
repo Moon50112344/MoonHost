@@ -71,6 +71,19 @@ object CustomDomainDnsHelper {
         return if (root.startsWith("$sub.")) root else "$sub.$root"
     }
 
+    fun isValidDomainInput(raw: String): Boolean {
+        val clean = normalizeDomain(raw)
+        if (clean.length < 4 || !clean.contains('.')) return false
+        if (clean.startsWith('.') || clean.endsWith('.') || clean.contains("..")) return false
+        val labels = clean.split('.')
+        return labels.size >= 2 && labels.all { lbl ->
+            lbl.isNotEmpty() &&
+                !lbl.startsWith('-') &&
+                !lbl.endsWith('-') &&
+                lbl.all { it in 'a'..'z' || it in '0'..'9' || it == '-' }
+        }
+    }
+
     /**
      * Generates exact A / CNAME / SRV DNS records for either:
      * - Tunnel mode (e.g. Pinggy free.pinggy.io:443 endpoint -> SRV _minecraft._tcp + CNAME)
@@ -85,7 +98,7 @@ object CustomDomainDnsHelper {
         directIp: String,
         localPort: Int
     ): List<GeneratedDnsRecord> {
-        val cleanRoot = normalizeDomain(rootDomain).ifBlank { "moonsmp151.us.ci" }
+        val cleanRoot = normalizeDomain(rootDomain).ifBlank { "example.com" }
         val cleanSub = if (isSubdomain) normalizeSubdomainLabel(subdomainLabel).ifBlank { "play" } else ""
         val hostName = if (isSubdomain) cleanSub else "@"
         val srvName = if (isSubdomain) "_minecraft._tcp.$cleanSub" else "_minecraft._tcp"
@@ -141,7 +154,7 @@ object CustomDomainDnsHelper {
     suspend fun checkDnsOverHttps(fullDomain: String): DnsCheckResult = withContext(Dispatchers.IO) {
         val clean = normalizeDomain(fullDomain)
         if (clean.isBlank() || !clean.contains('.')) {
-            return@withContext DnsCheckResult.Error("Enter a valid domain (e.g. moonsmp151.us.ci).")
+            return@withContext DnsCheckResult.Error("Enter a valid domain (e.g. example.com).")
         }
         runCatching {
             val srv = queryDoh("_minecraft._tcp.$clean", "SRV")

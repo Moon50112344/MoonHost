@@ -14,6 +14,7 @@ enum class SoftwareSupportKind {
     BUILDTOOLS_REQUIRED,
     INSTALLER_REQUIRED,
     CUSTOM_JAR,
+    BEDROCK_ARCHIVE,
     API_ONLY
 }
 
@@ -21,7 +22,20 @@ enum class AddonEcosystem {
     BUKKIT_PLUGIN,
     MOD_FABRIC_QUILT,
     MOD_FORGE_NEOFORGE,
+    HYBRID_PLUGIN_MOD,
+    BEDROCK_ADDON,
+    HYTALE_MOD,
     VANILLA_NONE
+}
+
+enum class SoftwareCategory(val labelKey: String) {
+    JAVA_OFFICIAL("sw_cat_java_official"),
+    JAVA_PLUGINS("sw_cat_java_plugins"),
+    JAVA_MODS("sw_cat_java_mods"),
+    JAVA_HYBRID("sw_cat_java_hybrid"),
+    BEDROCK("sw_cat_bedrock"),
+    HYTALE("sw_cat_hytale"),
+    CUSTOM("sw_cat_custom")
 }
 
 data class MinecraftSoftwareDef(
@@ -30,6 +44,7 @@ data class MinecraftSoftwareDef(
     val subtitle: String,
     val supportKind: SoftwareSupportKind,
     val addonEcosystem: AddonEcosystem,
+    val category: SoftwareCategory = SoftwareCategory.JAVA_PLUGINS,
     val isRecommended: Boolean = false,
     val notice: String? = null
 )
@@ -44,44 +59,101 @@ data class SoftwareVersionOption(
 )
 
 /**
- * Real metadata catalog for Minecraft server software.
- * - Uses official PaperMC Fill v3, Purpur v2, Fabric Meta, Quilt Meta, Mojang manifest (incl. Beta/Alpha/Snapshot), NeoForge, Forge, and Custom JAR URL.
- * - Resolves ONLY the single selected software + version JAR download URL so Termux never downloads all software.
+ * Real metadata catalog for game server software (grouped in Aternos layout):
+ * - Minecraft: Java Edition (Vanilla, Snapshot, Paper/Bukkit, Spigot/Bukkit, Spigot, Bukkit, Purpur/Bukkit, Fabric, Quilt, NeoForge, Forge, Modpacks, Arclight)
+ * - Minecraft: Bedrock Edition (Bedrock, Bedrock Preview)
+ * - Hytale (Hytale dedicated server)
+ * - Custom JAR URL
+ *
+ * Resolves ONLY the single selected software + version package so Termux never downloads all software.
  */
 object MinecraftSoftwareCatalog {
     private val json = Json { ignoreUnknownKeys = true }
-    private val httpClient by lazy { SecureUrlValidator.createHardenedPublicClient("MoonHost/1.0.0 (Android; Minecraft Manager)") }
+    private val httpClient by lazy { SecureUrlValidator.createHardenedPublicClient("MoonHost/1.0.0 (Android; Server Manager)") }
 
     val softwareList: List<MinecraftSoftwareDef> = listOf(
+        // Minecraft: Java Edition — Official
+        MinecraftSoftwareDef(
+            id = "VANILLA",
+            displayName = "Vanilla",
+            subtitle = "Official Mojang Minecraft Java (Releases, Beta & Alpha)",
+            supportKind = SoftwareSupportKind.STANDALONE_JAR,
+            addonEcosystem = AddonEcosystem.VANILLA_NONE,
+            category = SoftwareCategory.JAVA_OFFICIAL
+        ),
+        MinecraftSoftwareDef(
+            id = "SNAPSHOT",
+            displayName = "Snapshot",
+            subtitle = "Official Mojang development snapshots & pre-releases",
+            supportKind = SoftwareSupportKind.STANDALONE_JAR,
+            addonEcosystem = AddonEcosystem.VANILLA_NONE,
+            category = SoftwareCategory.JAVA_OFFICIAL,
+            notice = "Experimental snapshots — back up your world before switching."
+        ),
+
+        // For Plugins
         MinecraftSoftwareDef(
             id = "PAPER",
-            displayName = "Paper",
+            displayName = "Paper/Bukkit",
             subtitle = "High-performance Bukkit/Spigot plugin server",
             supportKind = SoftwareSupportKind.STANDALONE_JAR,
             addonEcosystem = AddonEcosystem.BUKKIT_PLUGIN,
+            category = SoftwareCategory.JAVA_PLUGINS,
             isRecommended = true,
             notice = "Uses official PaperMC Fill v3 API."
         ),
         MinecraftSoftwareDef(
+            id = "SPIGOT_BUKKIT",
+            displayName = "Spigot/Bukkit",
+            subtitle = "Combined Spigot & Bukkit plugin server (BuildTools)",
+            supportKind = SoftwareSupportKind.BUILDTOOLS_REQUIRED,
+            addonEcosystem = AddonEcosystem.BUKKIT_PLUGIN,
+            category = SoftwareCategory.JAVA_PLUGINS,
+            notice = "Auto-installs git, curl, patch & Java in Termux (non-root) and builds via BuildTools."
+        ),
+        MinecraftSoftwareDef(
+            id = "SPIGOT",
+            displayName = "Spigot",
+            subtitle = "Standalone Spigot server (--compile spigot via BuildTools)",
+            supportKind = SoftwareSupportKind.BUILDTOOLS_REQUIRED,
+            addonEcosystem = AddonEcosystem.BUKKIT_PLUGIN,
+            category = SoftwareCategory.JAVA_PLUGINS,
+            notice = "Compiles the standalone Spigot JAR in Termux (non-root)."
+        ),
+        MinecraftSoftwareDef(
+            id = "CRAFTBUKKIT",
+            displayName = "Bukkit",
+            subtitle = "Standalone CraftBukkit server (--compile craftbukkit via BuildTools)",
+            supportKind = SoftwareSupportKind.BUILDTOOLS_REQUIRED,
+            addonEcosystem = AddonEcosystem.BUKKIT_PLUGIN,
+            category = SoftwareCategory.JAVA_PLUGINS,
+            notice = "Compiles the standalone CraftBukkit JAR in Termux (non-root)."
+        ),
+        MinecraftSoftwareDef(
             id = "PURPUR",
-            displayName = "Purpur",
+            displayName = "Purpur/Bukkit",
             subtitle = "Paper fork with extra gameplay & performance tweaks",
             supportKind = SoftwareSupportKind.STANDALONE_JAR,
-            addonEcosystem = AddonEcosystem.BUKKIT_PLUGIN
+            addonEcosystem = AddonEcosystem.BUKKIT_PLUGIN,
+            category = SoftwareCategory.JAVA_PLUGINS
         ),
+
+        // For Mods
         MinecraftSoftwareDef(
             id = "FABRIC",
             displayName = "Fabric",
             subtitle = "Lightweight modular mod loader",
             supportKind = SoftwareSupportKind.STANDALONE_JAR,
-            addonEcosystem = AddonEcosystem.MOD_FABRIC_QUILT
+            addonEcosystem = AddonEcosystem.MOD_FABRIC_QUILT,
+            category = SoftwareCategory.JAVA_MODS
         ),
         MinecraftSoftwareDef(
             id = "QUILT",
             displayName = "Quilt",
             subtitle = "Modern fork of Fabric mod ecosystem",
             supportKind = SoftwareSupportKind.INSTALLER_REQUIRED,
-            addonEcosystem = AddonEcosystem.MOD_FABRIC_QUILT
+            addonEcosystem = AddonEcosystem.MOD_FABRIC_QUILT,
+            category = SoftwareCategory.JAVA_MODS
         ),
         MinecraftSoftwareDef(
             id = "NEOFORGE",
@@ -89,6 +161,7 @@ object MinecraftSoftwareCatalog {
             subtitle = "Modern Forge-lineage modding platform",
             supportKind = SoftwareSupportKind.INSTALLER_REQUIRED,
             addonEcosystem = AddonEcosystem.MOD_FORGE_NEOFORGE,
+            category = SoftwareCategory.JAVA_MODS,
             notice = "Runs installer with --installServer inside Termux."
         ),
         MinecraftSoftwareDef(
@@ -97,40 +170,89 @@ object MinecraftSoftwareCatalog {
             subtitle = "Classic Minecraft mod loader",
             supportKind = SoftwareSupportKind.INSTALLER_REQUIRED,
             addonEcosystem = AddonEcosystem.MOD_FORGE_NEOFORGE,
+            category = SoftwareCategory.JAVA_MODS,
             notice = "Runs installer with --installServer inside Termux."
         ),
         MinecraftSoftwareDef(
-            id = "VANILLA",
-            displayName = "Vanilla",
-            subtitle = "Official Mojang Minecraft (Releases, Snapshots, Beta & Alpha)",
+            id = "MODPACKS",
+            displayName = "Modpacks",
+            subtitle = "Run a modpack server JAR via direct HTTPS URL or upload a .zip pack",
+            supportKind = SoftwareSupportKind.CUSTOM_JAR,
+            addonEcosystem = AddonEcosystem.HYBRID_PLUGIN_MOD,
+            category = SoftwareCategory.JAVA_MODS,
+            notice = "Paste a direct HTTPS server JAR URL below, or upload your extracted modpack .zip in Files."
+        ),
+
+        // For Plugins / Mods (Hybrid)
+        MinecraftSoftwareDef(
+            id = "ARCLIGHT",
+            displayName = "Arclight",
+            subtitle = "Hybrid server supporting both Bukkit plugins and Forge/NeoForge/Fabric mods",
             supportKind = SoftwareSupportKind.STANDALONE_JAR,
-            addonEcosystem = AddonEcosystem.VANILLA_NONE
+            addonEcosystem = AddonEcosystem.HYBRID_PLUGIN_MOD,
+            category = SoftwareCategory.JAVA_HYBRID,
+            notice = "Fetched from official IzzelAliz/Arclight GitHub Releases."
+        ),
+
+        // Minecraft: Bedrock Edition
+        MinecraftSoftwareDef(
+            id = "BEDROCK",
+            displayName = "Bedrock",
+            subtitle = "Official Minecraft Bedrock Dedicated Server (Stable)",
+            supportKind = SoftwareSupportKind.BEDROCK_ARCHIVE,
+            addonEcosystem = AddonEcosystem.BEDROCK_ADDON,
+            category = SoftwareCategory.BEDROCK,
+            notice = "Official Linux BDS is built for x86_64. On ARM64 Android phones without root, x86_64 binaries may not execute directly (use custom URL for PocketMine-MP/Geyser)."
         ),
         MinecraftSoftwareDef(
-            id = "SPIGOT_BUKKIT",
-            displayName = "Spigot/Bukkit",
-            subtitle = "Unified Spigot & Bukkit plugin server (compiled via BuildTools)",
-            supportKind = SoftwareSupportKind.BUILDTOOLS_REQUIRED,
-            addonEcosystem = AddonEcosystem.BUKKIT_PLUGIN,
-            isRecommended = true,
-            notice = "Automatically installs git, curl, patch & Java in Termux (non-root) and builds Spigot/Bukkit for your selected version."
+            id = "BEDROCK_PREVIEW",
+            displayName = "Bedrock Preview",
+            subtitle = "Official Minecraft Bedrock Dedicated Server (Preview)",
+            supportKind = SoftwareSupportKind.BEDROCK_ARCHIVE,
+            addonEcosystem = AddonEcosystem.BEDROCK_ADDON,
+            category = SoftwareCategory.BEDROCK,
+            notice = "Preview Linux BDS is built for x86_64 and may not execute natively on ARM64 Termux."
         ),
+
+        // Hytale
+        MinecraftSoftwareDef(
+            id = "HYTALE",
+            displayName = "Hytale",
+            subtitle = "Hytale Dedicated Server (HytaleServer.jar + Assets.zip, Java 25, UDP 5520)",
+            supportKind = SoftwareSupportKind.CUSTOM_JAR,
+            addonEcosystem = AddonEcosystem.HYTALE_MOD,
+            category = SoftwareCategory.HYTALE,
+            notice = "Official Hytale servers use hytale-downloader with your Hytale account (/auth login device). Provide a direct HTTPS link to HytaleServer.jar or upload files in Termux."
+        ),
+
+        // Custom JAR
         MinecraftSoftwareDef(
             id = "CUSTOM",
             displayName = "Custom JAR",
-            subtitle = "Use your own HTTPS server JAR URL (Folia, Mohist, Arclight, etc.)",
+            subtitle = "Use your own HTTPS server JAR URL (Folia, Mohist, PocketMine, etc.)",
             supportKind = SoftwareSupportKind.CUSTOM_JAR,
-            addonEcosystem = AddonEcosystem.BUKKIT_PLUGIN,
+            addonEcosystem = AddonEcosystem.HYBRID_PLUGIN_MOD,
+            category = SoftwareCategory.CUSTOM,
             notice = "Provide a direct HTTPS link to the single JAR file you want Termux to download."
         )
     )
 
+    val groupedSoftware: Map<SoftwareCategory, List<MinecraftSoftwareDef>>
+        get() = softwareList.groupBy { it.category }
+
+    fun requiresCustomUrl(softwareId: String): Boolean =
+        definitionFor(softwareId).supportKind == SoftwareSupportKind.CUSTOM_JAR
+
     fun definitionFor(softwareId: String): MinecraftSoftwareDef {
         val norm = softwareId.trim().uppercase()
-        if (norm == "SPIGOT" || norm == "CRAFTBUKKIT" || norm == "BUKKIT" || norm == "SPIGOT/BUKKIT") {
-            return softwareList.first { it.id == "SPIGOT_BUKKIT" }
+        return when (norm) {
+            "SPIGOT/BUKKIT", "SPIGOT_BUKKIT" -> softwareList.first { it.id == "SPIGOT_BUKKIT" }
+            "SPIGOT" -> softwareList.first { it.id == "SPIGOT" }
+            "BUKKIT", "CRAFTBUKKIT" -> softwareList.first { it.id == "CRAFTBUKKIT" }
+            "PAPER/BUKKIT", "PAPER" -> softwareList.first { it.id == "PAPER" }
+            "PURPUR/BUKKIT", "PURPUR" -> softwareList.first { it.id == "PURPUR" }
+            else -> softwareList.firstOrNull { it.id.equals(softwareId, ignoreCase = true) } ?: softwareList.first()
         }
-        return softwareList.firstOrNull { it.id.equals(softwareId, ignoreCase = true) } ?: softwareList.first()
     }
 
     fun recommendedJavaMajor(mcVersion: String): Int {
@@ -150,21 +272,33 @@ object MinecraftSoftwareCatalog {
         }
     }
 
+    fun recommendedJavaMajorFor(softwareId: String, mcVersion: String): Int =
+        if (softwareId.equals("HYTALE", ignoreCase = true)) 25 else recommendedJavaMajor(mcVersion)
+
     fun isAddonCompatible(serverSoftware: String, addonType: AddonEcosystem): Boolean {
         val server = definitionFor(serverSoftware)
-        if (server.id == "CUSTOM") return true
+        if (server.id == "CUSTOM" || server.id == "MODPACKS") return true
+        if (server.addonEcosystem == AddonEcosystem.HYBRID_PLUGIN_MOD) {
+            return addonType == AddonEcosystem.BUKKIT_PLUGIN ||
+                addonType == AddonEcosystem.MOD_FABRIC_QUILT ||
+                addonType == AddonEcosystem.MOD_FORGE_NEOFORGE ||
+                addonType == AddonEcosystem.HYBRID_PLUGIN_MOD
+        }
         return when (addonType) {
             AddonEcosystem.VANILLA_NONE -> false
             AddonEcosystem.BUKKIT_PLUGIN -> server.addonEcosystem == AddonEcosystem.BUKKIT_PLUGIN
             AddonEcosystem.MOD_FABRIC_QUILT -> server.addonEcosystem == AddonEcosystem.MOD_FABRIC_QUILT
             AddonEcosystem.MOD_FORGE_NEOFORGE -> server.addonEcosystem == AddonEcosystem.MOD_FORGE_NEOFORGE
+            AddonEcosystem.HYBRID_PLUGIN_MOD -> server.addonEcosystem == AddonEcosystem.HYBRID_PLUGIN_MOD
+            AddonEcosystem.BEDROCK_ADDON -> server.addonEcosystem == AddonEcosystem.BEDROCK_ADDON
+            AddonEcosystem.HYTALE_MOD -> server.addonEcosystem == AddonEcosystem.HYTALE_MOD
         }
     }
 
     fun arm64CompatibilityNote(arch: String): String {
         val lower = arch.lowercase()
         return if (lower.contains("aarch64") || lower.contains("arm64")) {
-            "ARM64 ($arch): Pure Java plugins/mods work normally; native x86_64 binaries inside mods will not run."
+            "ARM64 ($arch): Pure Java plugins/mods work normally; native x86_64 binaries (like Linux Bedrock BDS) will not run natively."
         } else {
             "Architecture: $arch"
         }
@@ -172,30 +306,29 @@ object MinecraftSoftwareCatalog {
 
     suspend fun fetchVersions(softwareId: String): Result<List<SoftwareVersionOption>> = withContext(Dispatchers.IO) {
         runCatching {
-            when (softwareId.uppercase()) {
-                "PAPER" -> fetchPaperFillV3()
-                "PURPUR" -> fetchPurpurVersions()
+            when (softwareId.trim().uppercase()) {
+                "PAPER", "PAPER/BUKKIT" -> fetchPaperFillV3()
+                "PURPUR", "PURPUR/BUKKIT" -> fetchPurpurVersions()
                 "FABRIC" -> fetchFabricVersions()
                 "QUILT" -> fetchQuiltVersions()
                 "VANILLA" -> fetchVanillaVersions()
+                "SNAPSHOT" -> fetchVanillaVersions().filter { it.channel == "SNAPSHOT" }
                 "NEOFORGE" -> fetchNeoForgeVersions()
                 "FORGE" -> fetchForgeVersions()
-                "SPIGOT_BUKKIT", "SPIGOT", "CRAFTBUKKIT", "BUKKIT" -> fetchVanillaVersions()
-                    .filter { it.channel == "RELEASE" }
-                    .map { opt ->
-                        opt.copy(
-                            buildLabel = "Spigot/Bukkit BuildTools (${opt.minecraftVersion})",
-                            downloadUrl = "https://hub.spigotmc.org/jenkins/job/BuildTools/lastSuccessfulBuild/artifact/target/BuildTools.jar"
-                        )
-                    }
-                "CUSTOM" -> emptyList()
+                "SPIGOT_BUKKIT", "SPIGOT/BUKKIT" -> fetchBuildToolsVersions("Spigot/Bukkit")
+                "SPIGOT" -> fetchBuildToolsVersions("Spigot")
+                "CRAFTBUKKIT", "BUKKIT" -> fetchBuildToolsVersions("CraftBukkit")
+                "ARCLIGHT" -> fetchArclightVersions()
+                "BEDROCK" -> fetchBedrockVersions(preview = false)
+                "BEDROCK_PREVIEW" -> fetchBedrockVersions(preview = true)
+                "CUSTOM", "MODPACKS", "HYTALE" -> emptyList()
                 else -> emptyList()
             }
         }
     }
 
     /**
-     * Resolves the single HTTPS JAR download URL for ONLY the user's selected software and version.
+     * Resolves the single HTTPS download URL for ONLY the user's selected software and version.
      */
     suspend fun resolveSingleJarDownloadUrl(
         softwareId: String,
@@ -204,15 +337,15 @@ object MinecraftSoftwareCatalog {
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanVer = mcVersion.trim()
-            when (softwareId.uppercase()) {
-                "CUSTOM" -> {
+            when (softwareId.trim().uppercase()) {
+                "CUSTOM", "MODPACKS", "HYTALE" -> {
                     val raw = customJarUrl?.trim().orEmpty()
                     if (!raw.startsWith("https://", ignoreCase = true)) {
                         error("Custom software URL must start with https://")
                     }
                     SecureUrlValidator.validateHttpsUrl(raw, allowExplicitLocalLan = false).toString()
                 }
-                "PAPER" -> {
+                "PAPER", "PAPER/BUKKIT" -> {
                     val buildsRaw = getBody("https://fill.papermc.io/v3/projects/paper/versions/$cleanVer/builds")
                     val builds = json.parseToJsonElement(buildsRaw).jsonArray
                     val latest = builds.lastOrNull()?.jsonObject
@@ -222,7 +355,7 @@ object MinecraftSoftwareCatalog {
                         ?: error("Paper build for $cleanVer has no direct download URL.")
                     url
                 }
-                "PURPUR" -> "https://api.purpurmc.org/v2/purpur/$cleanVer/latest/download"
+                "PURPUR", "PURPUR/BUKKIT" -> "https://api.purpurmc.org/v2/purpur/$cleanVer/latest/download"
                 "FABRIC" -> {
                     val loaderRaw = getBody("https://meta.fabricmc.net/v2/versions/loader/$cleanVer")
                     val loaders = json.parseToJsonElement(loaderRaw).jsonArray
@@ -238,7 +371,7 @@ object MinecraftSoftwareCatalog {
                     "https://meta.fabricmc.net/v2/versions/loader/$cleanVer/$loaderVer/$installerVer/server/jar"
                 }
                 "QUILT" -> "https://maven.quiltmc.org/repository/release/org/quiltmc/quilt-installer/0.9.1/quilt-installer-0.9.1.jar"
-                "VANILLA" -> {
+                "VANILLA", "SNAPSHOT" -> {
                     val manifestRaw = getBody("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json")
                     val versions = json.parseToJsonElement(manifestRaw).jsonObject["versions"]?.jsonArray
                         ?: error("Empty Mojang manifest.")
@@ -275,10 +408,90 @@ object MinecraftSoftwareCatalog {
                         ?: error("No Forge installer found for $cleanVer.")
                     "https://maven.minecraftforge.net/net/minecraftforge/forge/$cleanVer-$build/forge-$cleanVer-$build-installer.jar"
                 }
-                "SPIGOT_BUKKIT", "SPIGOT", "CRAFTBUKKIT", "BUKKIT" ->
+                "SPIGOT_BUKKIT", "SPIGOT/BUKKIT", "SPIGOT", "CRAFTBUKKIT", "BUKKIT" ->
                     "https://hub.spigotmc.org/jenkins/job/BuildTools/lastSuccessfulBuild/artifact/target/BuildTools.jar"
+                "ARCLIGHT" -> {
+                    val list = fetchArclightVersions()
+                    list.firstOrNull { it.minecraftVersion.equals(cleanVer, ignoreCase = true) }?.downloadUrl
+                        ?: list.firstOrNull { it.buildLabel.contains(cleanVer, ignoreCase = true) }?.downloadUrl
+                        ?: error("No Arclight JAR found for $cleanVer on GitHub Releases.")
+                }
+                "BEDROCK" -> {
+                    val list = fetchBedrockVersions(preview = false)
+                    list.firstOrNull { it.minecraftVersion == cleanVer }?.downloadUrl
+                        ?: list.firstOrNull()?.downloadUrl
+                        ?: error("No official Bedrock Dedicated Server download link found.")
+                }
+                "BEDROCK_PREVIEW" -> {
+                    val list = fetchBedrockVersions(preview = true)
+                    list.firstOrNull { it.minecraftVersion == cleanVer }?.downloadUrl
+                        ?: list.firstOrNull()?.downloadUrl
+                        ?: error("No official Bedrock Preview download link found.")
+                }
                 else -> error("Unsupported software ID: $softwareId")
             }
+        }
+    }
+
+    private fun fetchBuildToolsVersions(labelPrefix: String): List<SoftwareVersionOption> =
+        fetchVanillaVersions()
+            .filter { it.channel == "RELEASE" }
+            .map { opt ->
+                opt.copy(
+                    buildLabel = "$labelPrefix BuildTools (${opt.minecraftVersion})",
+                    downloadUrl = "https://hub.spigotmc.org/jenkins/job/BuildTools/lastSuccessfulBuild/artifact/target/BuildTools.jar"
+                )
+            }
+
+    private fun fetchArclightVersions(): List<SoftwareVersionOption> {
+        val raw = getBody("https://api.github.com/repos/IzzelAliz/Arclight/releases?per_page=20")
+        val releases = json.parseToJsonElement(raw).jsonArray
+        val options = mutableListOf<SoftwareVersionOption>()
+        releases.forEach { relEl ->
+            val rel = relEl.jsonObject
+            val tag = rel["tag_name"]?.jsonPrimitive?.content.orEmpty()
+            val prerelease = rel["prerelease"]?.jsonPrimitive?.content == "true"
+            val assets = rel["assets"]?.jsonArray ?: return@forEach
+            assets.forEach { assetEl ->
+                val asset = assetEl.jsonObject
+                val name = asset["name"]?.jsonPrimitive?.content.orEmpty()
+                val dl = asset["browser_download_url"]?.jsonPrimitive?.content.orEmpty()
+                if (name.endsWith(".jar", true) && dl.startsWith("https://", true)) {
+                    val mcVer = Regex("""1\.\d+(?:\.\d+)?""").find(name)?.value
+                        ?: Regex("""1\.\d+(?:\.\d+)?""").find(tag)?.value
+                        ?: tag.ifBlank { name }
+                    options += SoftwareVersionOption(
+                        minecraftVersion = mcVer,
+                        buildLabel = name.removeSuffix(".jar"),
+                        downloadUrl = dl,
+                        recommendedJavaMajor = recommendedJavaMajor(mcVer),
+                        channel = if (prerelease) "SNAPSHOT" else "RELEASE"
+                    )
+                }
+            }
+        }
+        return options.distinctBy { it.buildLabel }
+    }
+
+    private fun fetchBedrockVersions(preview: Boolean): List<SoftwareVersionOption> {
+        val raw = getBody("https://net-secondary.web.minecraft-services.net/api/v1.0/download/links")
+        val root = json.parseToJsonElement(raw).jsonObject
+        val links = root["result"]?.jsonObject?.get("links")?.jsonArray ?: return emptyList()
+        val expectedType = if (preview) "serverBedrockPreviewLinux" else "serverBedrockLinux"
+        return links.mapNotNull { el ->
+            val obj = el.jsonObject
+            val dlType = obj["downloadType"]?.jsonPrimitive?.content.orEmpty()
+            if (!dlType.equals(expectedType, ignoreCase = true)) return@mapNotNull null
+            val url = obj["downloadUrl"]?.jsonPrimitive?.content ?: return@mapNotNull null
+            val ver = Regex("""bedrock-server-([0-9.]+)\.zip""").find(url)?.groupValues?.getOrNull(1) ?: "latest"
+            SoftwareVersionOption(
+                minecraftVersion = ver,
+                buildLabel = if (preview) "Bedrock Preview Linux ($ver)" else "Bedrock Stable Linux ($ver)",
+                downloadUrl = url,
+                recommendedJavaMajor = 0,
+                isArm64Compatible = false,
+                channel = if (preview) "SNAPSHOT" else "RELEASE"
+            )
         }
     }
 

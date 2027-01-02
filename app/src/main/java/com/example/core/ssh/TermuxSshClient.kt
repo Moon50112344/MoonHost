@@ -667,9 +667,9 @@ class TermuxSshClient(private val prefsStore: LocalPreferencesStore) {
         val dirQ = Validators.shellQuote(serverId)
         val urlQ = Validators.shellQuote(cleanUrl)
         val verQ = Validators.shellQuote(mcVersion.trim())
-        val cmd = when (softwareId.uppercase()) {
-            "SPIGOT_BUKKIT", "SPIGOT", "CRAFTBUKKIT", "BUKKIT" -> {
-                val compileCraftBukkit = softwareId.equals("CRAFTBUKKIT", true)
+        val cmd = when (softwareId.trim().uppercase()) {
+            "SPIGOT_BUKKIT", "SPIGOT/BUKKIT", "SPIGOT", "CRAFTBUKKIT", "BUKKIT" -> {
+                val compileCraftBukkit = softwareId.equals("CRAFTBUKKIT", true) || softwareId.equals("BUKKIT", true)
                 val targetFlag = if (compileCraftBukkit) "--compile craftbukkit" else "--compile spigot"
                 val jarGlob = if (compileCraftBukkit) "craftbukkit-*.jar" else "spigot-*.jar"
                 """
@@ -696,6 +696,17 @@ class TermuxSshClient(private val prefsStore: LocalPreferencesStore) {
                     echo "SINGLE_JAR_OK"
                 """.trimIndent()
             }
+            "BEDROCK", "BEDROCK_PREVIEW" -> """
+                export DEBIAN_FRONTEND=noninteractive
+                (command -v curl >/dev/null 2>&1 && command -v unzip >/dev/null 2>&1) || pkg install -y curl unzip || (pkg update -y && pkg install -y curl unzip)
+                mkdir -p "${'$'}HOME/MoonHost/servers/"$dirQ && \
+                cd "${'$'}HOME/MoonHost/servers/"$dirQ && \
+                curl -fsSL -o bedrock-server.zip $urlQ && \
+                unzip -o bedrock-server.zip && \
+                rm -f bedrock-server.zip && \
+                chmod +x bedrock_server 2>/dev/null || true && \
+                echo "SINGLE_JAR_OK"
+            """.trimIndent()
             "FORGE", "NEOFORGE" -> """
                 export DEBIAN_FRONTEND=noninteractive
                 (command -v curl >/dev/null 2>&1 && command -v java >/dev/null 2>&1) || pkg install -y curl openjdk-21 || (pkg update -y && pkg install -y curl openjdk-17)

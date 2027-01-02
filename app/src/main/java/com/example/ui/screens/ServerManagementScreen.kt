@@ -378,7 +378,9 @@ fun ServerManagementScreen(
             )
             8 -> ServerAddonsBrowserTab(
                 isPluginTab = true,
-                isCompatibleServer = def.addonEcosystem == AddonEcosystem.BUKKIT_PLUGIN || def.id == "CUSTOM",
+                isCompatibleServer = def.addonEcosystem == AddonEcosystem.BUKKIT_PLUGIN ||
+                    def.addonEcosystem == AddonEcosystem.HYBRID_PLUGIN_MOD ||
+                    def.id == "CUSTOM",
                 server = server,
                 state = state,
                 onSearchAddons = onSearchAddons,
@@ -389,7 +391,10 @@ fun ServerManagementScreen(
             )
             9 -> ServerAddonsBrowserTab(
                 isPluginTab = false,
-                isCompatibleServer = (def.addonEcosystem != AddonEcosystem.BUKKIT_PLUGIN && def.addonEcosystem != AddonEcosystem.VANILLA_NONE) || def.id == "CUSTOM",
+                isCompatibleServer = def.addonEcosystem == AddonEcosystem.MOD_FABRIC_QUILT ||
+                    def.addonEcosystem == AddonEcosystem.MOD_FORGE_NEOFORGE ||
+                    def.addonEcosystem == AddonEcosystem.HYBRID_PLUGIN_MOD ||
+                    def.id == "CUSTOM",
                 server = server,
                 state = state,
                 onSearchAddons = onSearchAddons,
@@ -819,10 +824,17 @@ private fun AternosServerHomeTab(
                 if (!cnameError.isNullOrBlank()) {
                     Text(cnameError!!, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
                 }
+                val domainRequiredHint = tr("domain_required_hint")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     GradientPrimaryButton(
                         text = tr("save"),
                         onClick = {
+                            if (netMode == ServerNetworkMode.CUSTOM_DOMAIN &&
+                                !com.example.core.network.CustomDomainDnsHelper.isValidDomainInput(netAddress)
+                            ) {
+                                cnameError = domainRequiredHint
+                                return@GradientPrimaryButton
+                            }
                             cnameError = null
                             onSaveCnameTarget(cnameTarget.trim())
                             onSaveNetworkConfig(

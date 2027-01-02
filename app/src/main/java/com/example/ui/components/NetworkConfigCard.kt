@@ -65,9 +65,9 @@ import com.example.ui.theme.LocalLunarColors
  * Reusable Sky-Lunar Glass network connectivity selector supporting:
  * - LAN IP (local Wi-Fi)
  * - Public IP: Device Public IP OR strictly ZERO-ACCOUNT, ZERO-TOKEN TCP Tunnel (Pinggy free.pinggy.io:443)
- * - Custom Domain: Root domain or Subdomain ([sub].moonsmp151.us.ci) wizard with
- *   App -> Termux -> Tunnel -> Domain pipeline, copyable A / CNAME / SRV DNS records,
- *   and real Google DoH DNS verification.
+ * - Custom Domain: Custom root domain or Subdomain ([sub].example.com) wizard with
+ *   App -> Termux -> Public IP -> Tunnel -> Domain pipeline, required domain input,
+ *   DNS access/permission prompt with copyable A / CNAME / SRV records, and Google DoH check.
  */
 @Composable
 fun NetworkModeEditor(
@@ -253,7 +253,7 @@ fun NetworkModeEditor(
                 ServerNetworkMode.LAN_IP -> tr("net_addr_placeholder_lan")
                 ServerNetworkMode.PUBLIC_DEVICE_IP -> tr("net_addr_placeholder_public_device")
                 ServerNetworkMode.PUBLIC_EXTERNAL_IP -> tr("net_addr_placeholder_external")
-                ServerNetworkMode.CUSTOM_DOMAIN -> "moonsmp151.us.ci"
+                ServerNetworkMode.CUSTOM_DOMAIN -> "example.com"
             },
             leadingIcon = when (mode) {
                 ServerNetworkMode.LAN_IP -> Icons.Rounded.Wifi
@@ -296,14 +296,19 @@ fun NetworkModeEditor(
         }
 
         // CUSTOM DOMAIN WIZARD:
-        // App -> Termux Server -> Tunnel (no account) / Direct IP -> Root or Subdomain DNS records
+        // App -> Termux -> Public IP -> Tunnel (auto-host) -> Domain
         if (mode == ServerNetworkMode.CUSTOM_DOMAIN) {
-            val cleanRoot = CustomDomainDnsHelper.normalizeDomain(address).ifBlank { "moonsmp151.us.ci" }
+            val cleanRoot = CustomDomainDnsHelper.normalizeDomain(address)
+            val hasValidRoot = CustomDomainDnsHelper.isValidDomainInput(cleanRoot)
             val cleanSub = CustomDomainDnsHelper.normalizeSubdomainLabel(subdomainLabel)
-            val fullDomain = CustomDomainDnsHelper.composeFullDomain(cleanRoot, domainIsSubdomain, cleanSub)
+            val hasValidTarget = hasValidRoot && (!domainIsSubdomain || cleanSub.isNotBlank())
+            val displayRoot = cleanRoot.ifBlank { "example.com" }
+            val fullDomain = if (hasValidRoot) {
+                CustomDomainDnsHelper.composeFullDomain(cleanRoot, domainIsSubdomain, cleanSub)
+            } else ""
             val effectiveTunnelEp = activeTunnelAddress.ifBlank { cnameTarget.trim() }
 
-            // 1. Choose Root domain vs Subdomain
+            // 1. Choose Custom Domain (root) vs Subdomain — BOTH require entering the domain above
             Text(tr("domain_type_title"), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 NetworkChip(
@@ -329,24 +334,49 @@ fun NetworkModeEditor(
                     FrostedTextField(
                         value = subdomainLabel,
                         onValueChange = { subdomainLabel = CustomDomainDnsHelper.normalizeSubdomainLabel(it) },
-                        placeholder = "play",
+                        placeholder = "sub",
                         leadingIcon = Icons.Rounded.Language,
                         modifier = Modifier.weight(1f),
                         testTag = "domain_subdomain_input"
                     )
                     Text(
-                        text = ".$cleanRoot",
+                        text = ".$displayRoot",
                         style = MaterialTheme.typography.bodyMedium,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary
                     )
                 }
-                Text(
-                    text = tr("domain_subdomain_preview", fullDomain),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
+                if (hasValidTarget) {
+                    Text(
+                        text = tr("domain_subdomain_preview", fullDomain),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+
+            if (!hasValidTarget) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = lunar.warning.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, lunar.warning.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.Info, contentDescription = null, tint = lunar.warning, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = tr("domain_required_hint"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
             }
 
             // 2. Routing pipeline selector: App -> Termux -> Tunnel -> Domain
@@ -366,7 +396,7 @@ fun NetworkModeEditor(
                 )
             }
 
-            // Visual pipeline summary card
+            // Visual pipeline summary card: App -> Termux -> Public IP -> Tunnel -> Domain
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
@@ -380,17 +410,17 @@ fun NetworkModeEditor(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        StatusPill("MoonHost", MaterialTheme.colorScheme.primary, dot = false)
+                        StatusPill("App", MaterialTheme.colorScheme.primary, dot = false)
                         Icon(Icons.Rounded.ArrowForward, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
                         StatusPill("Termux :$localPort", lunar.teal, dot = false)
                         Icon(Icons.Rounded.ArrowForward, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
-                        StatusPill(
-                            if (domainUseTunnel) "Pinggy TCP" else "IP / Port Forward",
-                            if (domainUseTunnel) lunar.online else lunar.violet,
-                            dot = false
-                        )
+                        StatusPill(tr("domain_pipeline_ip_label"), lunar.violet, dot = false)
+                        if (domainUseTunnel) {
+                            Icon(Icons.Rounded.ArrowForward, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+                            StatusPill("Tunnel (Pinggy / trycloudflare)", lunar.online, dot = false)
+                        }
                         Icon(Icons.Rounded.ArrowForward, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
-                        StatusPill(fullDomain, MaterialTheme.colorScheme.primary, dot = false)
+                        StatusPill(fullDomain.ifBlank { "example.com" }, MaterialTheme.colorScheme.primary, dot = false)
                     }
                     if (domainUseTunnel) {
                         Text(
@@ -452,44 +482,52 @@ fun NetworkModeEditor(
                 }
             }
 
-            // 3. Generated DNS Records (A / CNAME / SRV)
-            val dnsRecords = remember(cleanRoot, domainIsSubdomain, cleanSub, domainUseTunnel, effectiveTunnelEp, cnameTarget, localPort) {
-                CustomDomainDnsHelper.buildDnsRecords(
-                    rootDomain = cleanRoot,
-                    isSubdomain = domainIsSubdomain,
-                    subdomainLabel = cleanSub,
-                    useTunnel = domainUseTunnel,
-                    tunnelEndpoint = effectiveTunnelEp,
-                    directIp = cnameTarget.trim(),
-                    localPort = localPort
-                )
-            }
-
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = lunar.fieldSurface,
-                border = BorderStroke(1.dp, lunar.cardBorder),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(tr("domain_dns_records_title"), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                    Text(
-                        text = tr("domain_dns_only_warning"),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = lunar.warning,
-                        fontWeight = FontWeight.SemiBold
+            // 3. Generated DNS Records (A / CNAME / SRV) — shown ONLY after user enters a valid domain
+            if (hasValidTarget) {
+                val dnsRecords = remember(cleanRoot, domainIsSubdomain, cleanSub, domainUseTunnel, effectiveTunnelEp, cnameTarget, localPort) {
+                    CustomDomainDnsHelper.buildDnsRecords(
+                        rootDomain = cleanRoot,
+                        isSubdomain = domainIsSubdomain,
+                        subdomainLabel = cleanSub,
+                        useTunnel = domainUseTunnel,
+                        tunnelEndpoint = effectiveTunnelEp,
+                        directIp = cnameTarget.trim(),
+                        localPort = localPort
                     )
-                    dnsRecords.forEach { rec ->
-                        DnsRecordCard(record = rec, onCopy = { clipboard.setText(AnnotatedString(it)) })
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = lunar.fieldSurface,
+                    border = BorderStroke(1.dp, lunar.cardBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(tr("domain_dns_records_title"), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = tr("domain_dns_permission_prompt", fullDomain),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = tr("domain_dns_only_warning"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = lunar.warning,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        dnsRecords.forEach { rec ->
+                            DnsRecordCard(record = rec, onCopy = { clipboard.setText(AnnotatedString(it)) })
+                        }
                     }
                 }
             }
 
             // 4. Real DNS-over-HTTPS verification button
-            if (onCheckDns != null) {
+            if (onCheckDns != null && hasValidTarget) {
                 OutlinedButton(
                     onClick = { onCheckDns(fullDomain) },
-                    enabled = !isCheckingDns && fullDomain.contains('.'),
+                    enabled = !isCheckingDns,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("check_dns_button")
                 ) {

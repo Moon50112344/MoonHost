@@ -610,6 +610,18 @@ fun AuthScreen(
                             }
 
                             route == AuthSubScreen.FORGOT_PASSWORD.name -> {
+                                var resetCooldownSec by remember {
+                                    mutableLongStateOf(com.example.core.data.AuthManager.PasswordResetCooldown.remainingSeconds())
+                                }
+                                LaunchedEffect(isLoading, statusBanner, resetCooldownSec > 0L) {
+                                    val live = com.example.core.data.AuthManager.PasswordResetCooldown.remainingSeconds()
+                                    if (live > resetCooldownSec) resetCooldownSec = live
+                                    while (resetCooldownSec > 0L) {
+                                        delay(1_000L)
+                                        resetCooldownSec = com.example.core.data.AuthManager.PasswordResetCooldown.remainingSeconds()
+                                    }
+                                }
+
                                 Spacer(Modifier.height(14.dp))
                                 MoonHostLogo(size = 74.dp)
                                 Column(
@@ -643,10 +655,28 @@ fun AuthScreen(
                                     CircularProgressIndicator(modifier = Modifier.size(30.dp))
                                 } else {
                                     GradientPrimaryButton(
-                                        text = tr("send_reset_link"),
-                                        onClick = { onForgotPassword(email.trim()) },
+                                        text = if (resetCooldownSec > 0L) {
+                                            tr("resend_in_sec", resetCooldownSec)
+                                        } else {
+                                            tr("send_reset_link")
+                                        },
+                                        onClick = {
+                                            if (resetCooldownSec <= 0L) {
+                                                onForgotPassword(email.trim())
+                                            }
+                                        },
+                                        enabled = resetCooldownSec <= 0L,
                                         pill = true,
                                         testTag = "forgot_submit_button"
+                                    )
+                                }
+
+                                if (resetCooldownSec > 0L) {
+                                    Text(
+                                        text = tr("auth_err_reset_cooldown", resetCooldownSec),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center
                                     )
                                 }
                             }

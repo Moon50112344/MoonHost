@@ -125,7 +125,14 @@ fun CreateServerWizard(
     var eulaAccepted by remember { mutableStateOf(false) }
 
     LaunchedEffect(step, selectedSoftware) {
-        if (step == 2 && selectedSoftware != "CUSTOM") onFetchVersions(selectedSoftware)
+        if (step == 2 && !MinecraftSoftwareCatalog.requiresCustomUrl(selectedSoftware)) {
+            if (selectedSoftware == "SNAPSHOT" || selectedSoftware == "BEDROCK_PREVIEW") {
+                versionChannelFilter = "SNAPSHOT"
+            } else if (selectedSoftware == "ARCLIGHT" || selectedSoftware == "BEDROCK") {
+                versionChannelFilter = "ALL"
+            }
+            onFetchVersions(selectedSoftware)
+        }
     }
 
     val filteredVersions = remember(state.softwareVersions, versionChannelFilter, versionQuery) {
@@ -371,34 +378,46 @@ fun CreateServerWizard(
                 }
 
                 1 -> {
-                    items(MinecraftSoftwareCatalog.softwareList, key = { it.id }) { def ->
-                        val selected = selectedSoftware == def.id
-                        Surface(
-                            onClick = { selectedSoftware = def.id },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(20.dp),
-                            color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f) else lunar.glassCard,
-                            border = BorderStroke(
-                                width = if (selected) 2.dp else 1.dp,
-                                color = if (selected) MaterialTheme.colorScheme.primary else lunar.cardBorder
-                            ),
-                            shadowElevation = if (selected) 8.dp else 3.dp
-                        ) {
-                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(def.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        if (def.isRecommended) StatusPill("Recommended", lunar.online, dot = false)
-                                        if (selected) Icon(Icons.Rounded.CheckCircle, contentDescription = "Selected", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                    val grouped = MinecraftSoftwareCatalog.groupedSoftware
+                    grouped.forEach { (category, list) ->
+                        item(key = "cat_${category.name}") {
+                            Text(
+                                text = tr(category.labelKey),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(top = 8.dp, bottom = 2.dp, start = 4.dp)
+                            )
+                        }
+                        items(list, key = { it.id }) { def ->
+                            val selected = selectedSoftware == def.id
+                            Surface(
+                                onClick = { selectedSoftware = def.id },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(20.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f) else lunar.glassCard,
+                                border = BorderStroke(
+                                    width = if (selected) 2.dp else 1.dp,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else lunar.cardBorder
+                                ),
+                                shadowElevation = if (selected) 8.dp else 3.dp
+                            ) {
+                                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(def.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            if (def.isRecommended) StatusPill("Recommended", lunar.online, dot = false)
+                                            if (selected) Icon(Icons.Rounded.CheckCircle, contentDescription = "Selected", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                                        }
                                     }
-                                }
-                                Text(def.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                if (def.notice != null) {
-                                    Text(def.notice, style = MaterialTheme.typography.labelSmall, color = lunar.warning)
+                                    Text(def.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    if (def.notice != null) {
+                                        Text(def.notice, style = MaterialTheme.typography.labelSmall, color = lunar.warning)
+                                    }
                                 }
                             }
                         }
@@ -413,7 +432,7 @@ fun CreateServerWizard(
                 }
 
                 2 -> {
-                    if (selectedSoftware == "CUSTOM") {
+                    if (MinecraftSoftwareCatalog.requiresCustomUrl(selectedSoftware)) {
                         item {
                             GlassCard {
                                 Text(tr("sw_custom_jar_title"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
